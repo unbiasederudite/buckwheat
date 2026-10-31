@@ -5,6 +5,7 @@ from typing import Protocol
 
 from agent.agent import Agent
 from agent.messages import Message
+from agent.model import Model
 from agent.registry import Registry
 from agent.usage import Usage
 
@@ -14,23 +15,23 @@ class FrameworkResult:
     """What a Framework produced for a Turn.
 
     Attributes:
-        response: The Messages produced in response.
+        response_messages: The Messages produced in response.
         usage: Tokens consumed.
     """
 
-    response: list[Message]
+    response_messages: list[Message]
     usage: Usage
 
 
 class Framework(Protocol):
     """Executes a Turn over a neutral history."""
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Produce the Messages that respond to the last Message in the history.
 
         Args:
             agent: The Agent to run.
-            model: Name of the Model to use.
+            model: The Model to use.
             history: All Messages so far, ending with the new user Message.
 
         Returns:
@@ -39,4 +40,4 @@ class Framework(Protocol):
         ...
 
 
-framework_registry = Registry[Framework]("framework", package="agent.frameworks")
+framework_registry = Registry[Framework]("framework", package_name="agent.frameworks")

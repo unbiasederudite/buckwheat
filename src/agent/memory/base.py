@@ -42,7 +42,7 @@ class Memory(Protocol):
         """
         ...
 
-    async def turns(self, session_id: str) -> list[Turn]:
+    async def list_turns(self, session_id: str) -> list[Turn]:
         """Read a Session's Turns.
 
         Args:
@@ -54,4 +54,4 @@ class Memory(Protocol):
         ...
 
 
-memory_registry = Registry[Memory]("memory", package="agent.memory")
+memory_registry = Registry[Memory]("memory", package_name="agent.memory")

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: setup lint fix types test check
+.PHONY: setup lint fix types test live check
 
 setup:
 	uv sync
@@ -18,5 +18,8 @@ types:
 
 test:
 	uv run pytest
+
+live:
+	uv run pytest -m live --no-cov
 
 check: lint types test

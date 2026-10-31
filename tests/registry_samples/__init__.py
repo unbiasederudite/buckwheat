@@ -9,4 +9,4 @@ class Greeter(Protocol):
     def greet(self) -> str: ...
 
 
-registry = Registry[Greeter]("greeter", package="registry_samples")
+registry = Registry[Greeter]("greeter", package_name="registry_samples")

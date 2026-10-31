@@ -20,10 +20,10 @@ class Plain:
 
 
 def make_registry() -> Registry[Greeter]:
-    return Registry[Greeter]("greeter", package="registry_samples")
+    return Registry[Greeter]("greeter", package_name="registry_samples")
 
 
-def test_build_creates_the_registered_class_with_the_given_settings() -> None:
+def test_build_creates_the_registered_class_with_the_given_arguments() -> None:
     registry = make_registry()
 
     @registry.register("polite")
@@ -50,7 +50,7 @@ def test_build_imports_the_module_named_after_the_type_on_demand() -> None:
 
 
 def test_build_accepts_a_dotted_path_to_an_unregistered_class() -> None:
-    registry = Registry[Framework]("framework", package="agent.frameworks")
+    registry = Registry[Framework]("framework", package_name="agent.frameworks")
 
     framework = registry.build({"type": "fakes:EchoFramework"})
 
@@ -65,7 +65,7 @@ def test_unknown_type_raises_config_error_listing_the_known_types() -> None:
         registry.build({"type": "rude"})
 
 
-def test_registering_a_name_twice_is_rejected() -> None:
+def test_registering_a_type_name_twice_is_rejected() -> None:
     registry = make_registry()
     registry.register("polite")(Plain)
 
@@ -73,7 +73,7 @@ def test_registering_a_name_twice_is_rejected() -> None:
         registry.register("polite")(Plain)
 
 
-def test_spec_without_a_type_raises_config_error() -> None:
+def test_entry_without_a_type_raises_config_error() -> None:
     with pytest.raises(ConfigError, match="type"):
         make_registry().build({"name": "Ann"})
 
@@ -122,7 +122,7 @@ def test_a_constructor_failure_becomes_a_config_error_naming_the_entry() -> None
     assert isinstance(raised.value.__cause__, RuntimeError)
 
 
-def test_unexpected_settings_become_a_config_error_naming_the_entry() -> None:
+def test_unexpected_arguments_become_a_config_error_naming_the_entry() -> None:
     registry = make_registry()
     registry.register("plain")(Plain)
 

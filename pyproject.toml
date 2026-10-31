@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "litellm>=1.106.6",
     "pydantic>=2.14.2",
     "python-dotenv>=1.2.4",
 ]
@@ -30,7 +31,13 @@ dev = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers --strict-config --cov=agent --cov-report=term-missing"
+addopts = "-ra --strict-markers --strict-config --cov=agent --cov-report=term-missing -m 'not live'"
+markers = ["live: calls a real model provider"]
+filterwarnings = [
+    # Pydantic warns about `ReadOnly` TypedDict items in LiteLLM's response types; harmless.
+    # LiteLLM hides it on import, pytest resets that. Remove once BerriAI/litellm#44178 ships.
+    "ignore:.*`ReadOnly` qualifier:UserWarning",
+]
 
 [tool.mypy]
 strict = true

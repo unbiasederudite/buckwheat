@@ -10,8 +10,12 @@ from agent.turn import Turn
 from agent.usage import Usage
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
-TURN = Turn(agent="a", model="m", user=MESSAGE, response=[], usage=Usage())
-AGENT = Agent(instructions="x", framework="f", models=["m"], default_model="m")
+TURN = Turn(
+    agent_name="a", model_name="m", user_message=MESSAGE, response_messages=[], usage=Usage()
+)
+AGENT = Agent(
+    instructions="x", framework_name="f", allowed_model_names=["m"], default_model_name="m"
+)
 
 
 @pytest.mark.parametrize(

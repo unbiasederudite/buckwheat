@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from agent.exceptions import SessionNotFound
+from agent.exceptions import SessionNotFoundError
 from agent.memory.base import memory_registry
 from agent.turn import Turn
 
@@ -51,7 +51,7 @@ class InMemoryMemory:
         """
         self._find(session_id).append(turn)
 
-    async def turns(self, session_id: str) -> list[Turn]:
+    async def list_turns(self, session_id: str) -> list[Turn]:
         """Read a Session's Turns.
 
         Args:
@@ -66,4 +66,4 @@ class InMemoryMemory:
         try:
             return self._sessions[session_id]
         except KeyError:
-            raise SessionNotFound(session_id) from None
+            raise SessionNotFoundError(session_id) from None

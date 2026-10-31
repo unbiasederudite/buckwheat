@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from agent.agent import Agent
 from agent.frameworks.base import FrameworkResult
 from agent.messages import Message, TextPart
+from agent.model import Model
 from agent.usage import Usage
 
 FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
@@ -14,38 +15,40 @@ FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
 class EchoFramework:
     """A Framework that replies with the last user text prefixed by 'echo: '."""
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Echo the text of the last Message.
 
         Args:
             agent: The Agent to run (unused).
-            model: The Model name (unused).
+            model: The Model (unused).
             history: All Messages so far, ending with the new user Message.
 
         Returns:
             A single assistant Message and a fixed Usage.
         """
         text = history[-1].parts[0].text
-        reply = Message(role="assistant", parts=[TextPart(text=f"echo: {text}")])
-        return FrameworkResult(response=[reply], usage=FAKE_USAGE)
+        assistant_message = Message(role="assistant", parts=[TextPart(text=f"echo: {text}")])
+        return FrameworkResult(response_messages=[assistant_message], usage=FAKE_USAGE)
 
 
 class ShoutFramework:
     """A Framework that replies with the last user text in upper case."""
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Shout the text of the last Message.
 
         Args:
             agent: The Agent to run (unused).
-            model: The Model name (unused).
+            model: The Model (unused).
             history: All Messages so far, ending with the new user Message.
 
         Returns:
             A single assistant Message and a fixed Usage.
         """
-        reply = Message(role="assistant", parts=[TextPart(text=history[-1].parts[0].text.upper())])
-        return FrameworkResult(response=[reply], usage=FAKE_USAGE)
+        assistant_message = Message(
+            role="assistant", parts=[TextPart(text=history[-1].parts[0].text.upper())]
+        )
+        return FrameworkResult(response_messages=[assistant_message], usage=FAKE_USAGE)
 
 
 @dataclass(frozen=True)
@@ -53,7 +56,7 @@ class Call:
     """One call received by a RecordingFramework."""
 
     agent: Agent
-    model: str
+    model: Model
     history: list[Message]
 
 
@@ -63,12 +66,12 @@ class RecordingFramework:
 
     calls: list[Call] = field(default_factory=list)
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Record the call, then echo.
 
         Args:
             agent: The Agent to run.
-            model: The Model name.
+            model: The Model.
             history: All Messages so far, ending with the new user Message.
 
         Returns:
@@ -84,12 +87,12 @@ class FailingFramework:
 
     error: Exception
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Raise the configured error.
 
         Args:
             agent: The Agent to run (unused).
-            model: The Model name (unused).
+            model: The Model (unused).
             history: All Messages so far (unused).
 
         Raises:
@@ -105,12 +108,12 @@ class BlockingFramework:
     started: asyncio.Queue[None] = field(default_factory=asyncio.Queue)
     release: asyncio.Event = field(default_factory=asyncio.Event)
 
-    async def run(self, agent: Agent, model: str, history: list[Message]) -> FrameworkResult:
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
         """Signal the start, wait for release, then echo.
 
         Args:
             agent: The Agent to run.
-            model: The Model name.
+            model: The Model.
             history: All Messages so far, ending with the new user Message.
 
         Returns:

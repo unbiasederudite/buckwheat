@@ -10,19 +10,19 @@ class Turn(BaseModel):
     """One user message and the response it produces.
 
     Attributes:
-        agent: Name of the Agent that ran the Turn.
-        model: Name of the Model used.
-        user: The user's Message.
-        response: The Messages produced in response.
+        agent_name: Name of the Agent that ran the Turn.
+        model_name: Name of the Model used.
+        user_message: The user's Message.
+        response_messages: The Messages produced in response.
         usage: Tokens consumed by the Turn.
-        error: What went wrong if the Turn failed; None if it completed.
+        error_message: What went wrong if the Turn failed; None if it completed.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    agent: str
-    model: str
-    user: Message
-    response: list[Message]
+    agent_name: str
+    model_name: str
+    user_message: Message
+    response_messages: list[Message]
     usage: Usage
-    error: str | None = None
+    error_message: str | None = None
