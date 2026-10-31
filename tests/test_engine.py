@@ -231,13 +231,26 @@ async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
     assert await texts(engine, session_id) == ["kept", "echo: kept"]
 
 
-async def test_agent_naming_an_unknown_framework_raises_config_error_and_stores_nothing() -> None:
+def test_engine_rejects_an_agent_naming_an_unknown_framework_at_construction() -> None:
     agents = {"lost": HELPER.model_copy(update={"framework": "nowhere"})}
-    engine = Engine({"echo": EchoFramework()}, agents, InMemoryMemory())
+
+    with pytest.raises(ConfigError, match=r"lost.*nowhere"):
+        Engine({"echo": EchoFramework()}, agents, InMemoryMemory())
+
+
+@pytest.mark.parametrize(
+    ("error", "described"),
+    [(TimeoutError(), "TimeoutError"), (RuntimeError("bug"), "RuntimeError: bug")],
+)
+async def test_failure_text_names_the_exception_type_even_without_a_message(
+    error: Exception, described: str
+) -> None:
+    memory = InMemoryMemory()
+    engine = Engine({"echo": FailingFramework(error)}, {"helper": HELPER}, memory)
     session_id = await engine.create_session()
 
-    with pytest.raises(ConfigError, match="nowhere"):
-        await engine.send_turn(session_id, "hi", agent="lost")
+    with pytest.raises(TurnFailed) as raised:
+        await engine.send_turn(session_id, "hi", agent="helper")
 
-    assert await engine.history(session_id) == []
-    assert await engine.usage(session_id) == Usage()
+    assert str(raised.value) == described
+    assert [turn.error for turn in await memory.turns(session_id)] == [described]

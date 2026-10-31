@@ -5,7 +5,7 @@ from collections.abc import Callable
 import pytest
 
 from agent.exceptions import SessionNotFound
-from agent.memory.base import Memory
+from agent.memory.base import Memory, memory_registry
 from agent.memory.in_memory import InMemoryMemory
 from agent.messages import Message, TextPart
 from agent.turn import Turn
@@ -69,3 +69,7 @@ async def test_adding_to_an_unknown_session_raises(memory: Memory) -> None:
 async def test_deleting_an_unknown_session_raises(memory: Memory) -> None:
     with pytest.raises(SessionNotFound, match="missing"):
         await memory.delete_session("missing")
+
+
+def test_in_memory_backend_is_available_by_name_in_the_memory_registry() -> None:
+    assert isinstance(memory_registry.build({"type": "in_memory"}), InMemoryMemory)

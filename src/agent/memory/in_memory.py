@@ -3,9 +3,11 @@
 from uuid import uuid4
 
 from agent.exceptions import SessionNotFound
+from agent.memory.base import memory_registry
 from agent.turn import Turn
 
 
+@memory_registry.register("in_memory")
 class InMemoryMemory:
     """Keeps Sessions in a dict; everything is lost when the process ends."""
 

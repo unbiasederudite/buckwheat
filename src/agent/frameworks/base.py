@@ -5,6 +5,7 @@ from typing import Protocol
 
 from agent.agent import Agent
 from agent.messages import Message
+from agent.registry import Registry
 from agent.usage import Usage
 
 
@@ -36,3 +37,6 @@ class Framework(Protocol):
             The response Messages and the Usage.
         """
         ...
+
+
+framework_registry = Registry[Framework]("framework", package="agent.frameworks")

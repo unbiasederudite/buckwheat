@@ -8,6 +8,8 @@ from agent.frameworks.base import FrameworkResult
 from agent.messages import Message, TextPart
 from agent.usage import Usage
 
+FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
+
 
 class EchoFramework:
     """A Framework that replies with the last user text prefixed by 'echo: '."""
@@ -25,7 +27,7 @@ class EchoFramework:
         """
         text = history[-1].parts[0].text
         reply = Message(role="assistant", parts=[TextPart(text=f"echo: {text}")])
-        return FrameworkResult(response=[reply], usage=Usage(input_tokens=10, output_tokens=5))
+        return FrameworkResult(response=[reply], usage=FAKE_USAGE)
 
 
 class ShoutFramework:
@@ -43,7 +45,7 @@ class ShoutFramework:
             A single assistant Message and a fixed Usage.
         """
         reply = Message(role="assistant", parts=[TextPart(text=history[-1].parts[0].text.upper())])
-        return FrameworkResult(response=[reply], usage=Usage(input_tokens=10, output_tokens=5))
+        return FrameworkResult(response=[reply], usage=FAKE_USAGE)
 
 
 @dataclass(frozen=True)

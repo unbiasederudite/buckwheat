@@ -2,6 +2,7 @@
 
 from typing import Protocol
 
+from agent.registry import Registry
 from agent.turn import Turn
 
 
@@ -51,3 +52,6 @@ class Memory(Protocol):
             The Session's Turns, oldest first.
         """
         ...
+
+
+memory_registry = Registry[Memory]("memory", package="agent.memory")
