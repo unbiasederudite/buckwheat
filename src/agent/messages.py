@@ -2,11 +2,13 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class TextPart(BaseModel):
     """A piece of plain text inside a Message."""
+
+    model_config = ConfigDict(frozen=True)
 
     text: str
 
@@ -18,6 +20,8 @@ class Message(BaseModel):
         role: Who produced the Message.
         parts: The content of the Message.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     role: Literal["user", "assistant"]
     parts: list[TextPart]

@@ -9,12 +9,16 @@ from agent.memory.base import Memory
 from agent.memory.in_memory import InMemoryMemory
 from agent.messages import Message, TextPart
 from agent.turn import Turn
+from agent.usage import Usage
 
 
 def make_turn(text: str) -> Turn:
     return Turn(
+        agent="helper",
+        model="small",
         user=Message(role="user", parts=[TextPart(text=text)]),
         response=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
+        usage=Usage(input_tokens=1, output_tokens=2),
     )
 
 
