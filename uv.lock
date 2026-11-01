@@ -14,7 +14,6 @@ source = { editable = "." }
 dependencies = [
     { name = "litellm" },
     { name = "pydantic" },
-    { name = "python-dotenv" },
 ]
 
 [package.dev-dependencies]
@@ -31,7 +30,6 @@ dev = [
 requires-dist = [
     { name = "litellm", specifier = ">=1.106.6" },
     { name = "pydantic", specifier = ">=2.14.2" },
-    { name = "python-dotenv", specifier = ">=1.2.4" },
 ]
 
 [package.metadata.requires-dev]

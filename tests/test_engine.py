@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from agent.agent import Agent
+from agent.cost import Cost
 from agent.engine import Engine
 from agent.exceptions import (
     ConfigError,
@@ -18,7 +19,9 @@ from agent.messages import Message, TextPart
 from agent.model import Model
 from agent.usage import Usage
 from fakes import (
+    UNKNOWN_COST,
     BlockingFramework,
+    CachedFramework,
     EchoFramework,
     FailingFramework,
     RecordingFramework,
@@ -28,14 +31,22 @@ from fakes import (
 HELPER = Agent(
     instructions="Be brief.",
     framework_name="echo",
-    allowed_model_names=["small", "large"],
+    allowed_model_names=["small", "large", "priced", "dear"],
     default_model_name="small",
 )
 
 
 SMALL = Model(litellm_model_id="test/small")
 LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
-MODELS = {"small": SMALL, "large": LARGE}
+PRICED = Model(
+    litellm_model_id="test/priced",
+    litellm_params={"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6},
+)
+DEAR = Model(
+    litellm_model_id="test/dear",
+    litellm_params={"input_cost_per_token": 1e-5, "output_cost_per_token": 2e-5},
+)
+MODELS = {"small": SMALL, "large": LARGE, "priced": PRICED, "dear": DEAR}
 
 
 def make_engine() -> Engine:
@@ -95,6 +106,7 @@ async def test_turn_carries_the_usage_reported_by_the_framework() -> None:
     turn = await engine.send_turn(session_id, "hi", agent_name="helper")
 
     assert turn.usage == Usage(input_tokens=10, output_tokens=5)
+    assert turn.cost == UNKNOWN_COST
 
 
 async def test_session_usage_is_the_sum_of_its_turns() -> None:
@@ -122,6 +134,105 @@ async def test_turn_records_agent_and_model_with_default_applying() -> None:
 
     assert (default_turn.agent_name, default_turn.model_name) == ("helper", "small")
     assert (chosen_turn.agent_name, chosen_turn.model_name) == ("helper", "large")
+
+
+async def test_turn_records_the_cost_of_its_tokens_for_the_model_it_used() -> None:
+    engine = make_engine()
+    session_id = await engine.create_session()
+
+    turn = await engine.send_turn(
+        session_id, "hi", agent_name="helper", requested_model_name="priced"
+    )
+
+    assert turn.cost.input_usd == pytest.approx(1e-5)
+    assert turn.cost.output_usd == pytest.approx(1e-5)
+
+
+async def test_session_cost_adds_the_turns_even_when_they_used_different_models() -> None:
+    engine = make_engine()
+    session_id = await engine.create_session()
+
+    for model_name in ("priced", "dear"):
+        await engine.send_turn(
+            session_id, "hi", agent_name="helper", requested_model_name=model_name
+        )
+
+    total = await engine.cost(session_id)
+    assert total.input_usd == pytest.approx(1e-5 + 1e-4)
+    assert total.output_usd == pytest.approx(1e-5 + 1e-4)
+
+
+async def test_session_cost_is_unknown_when_any_turn_has_an_unknown_cost() -> None:
+    engine = make_engine()
+    session_id = await engine.create_session()
+
+    for model_name in ("priced", "small"):
+        await engine.send_turn(
+            session_id, "hi", agent_name="helper", requested_model_name=model_name
+        )
+
+    assert await engine.cost(session_id) == UNKNOWN_COST
+
+
+async def test_a_session_without_turns_costs_nothing() -> None:
+    engine = make_engine()
+    session_id = await engine.create_session()
+
+    assert await engine.cost(session_id) == Cost()
+
+
+async def test_cost_of_an_unknown_session_raises() -> None:
+    engine = make_engine()
+
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        await engine.cost("missing")
+
+
+async def test_a_turn_that_failed_before_spending_tokens_costs_zero_on_a_priced_model() -> None:
+    engine = make_failing_engine(RuntimeError("bug"))
+    session_id = await engine.create_session()
+
+    with pytest.raises(TurnFailedError):
+        await engine.send_turn(session_id, "hi", agent_name="helper", requested_model_name="priced")
+
+    assert await engine.cost(session_id) == Cost()
+
+
+async def test_each_turn_keeps_the_cost_of_its_own_model() -> None:
+    memory = InMemoryMemory()
+    engine = Engine({"echo": EchoFramework()}, {"helper": HELPER}, MODELS, memory)
+    session_id = await engine.create_session()
+
+    for model_name in ("priced", "dear", "small"):
+        await engine.send_turn(
+            session_id, "hi", agent_name="helper", requested_model_name=model_name
+        )
+
+    costs = [turn.cost for turn in await memory.list_turns(session_id)]
+    assert costs[0].input_usd == pytest.approx(1e-5)
+    assert costs[1].input_usd == pytest.approx(1e-4)
+    assert costs[2] == UNKNOWN_COST
+
+
+async def test_cache_read_input_tokens_are_kept_summed_and_priced_with_the_cache_discount() -> None:
+    known = Model(litellm_model_id="openai/gpt-4o-mini")
+    engine = Engine(
+        {"echo": CachedFramework()},
+        {"helper": HELPER},
+        {**MODELS, "small": known},
+        InMemoryMemory(),
+    )
+    session_id = await engine.create_session()
+
+    turn = await engine.send_turn(session_id, "hi", agent_name="helper")
+    await engine.send_turn(session_id, "again", agent_name="helper")
+
+    assert turn.usage.cache_read_input_tokens == 400
+    assert (await engine.usage(session_id)).cache_read_input_tokens == 800
+    undiscounted = known.cost(Usage(input_tokens=1000))
+    assert turn.cost.input_usd is not None
+    assert undiscounted.input_usd is not None
+    assert turn.cost.input_usd < undiscounted.input_usd
 
 
 async def test_disallowed_model_is_rejected_and_nothing_is_stored() -> None:
@@ -188,6 +299,19 @@ async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> 
 
     assert await engine.history(session_id) == []
     assert await engine.usage(session_id) == spent
+
+
+async def test_failed_turn_keeps_the_cost_of_the_tokens_it_spent() -> None:
+    spent = Usage(input_tokens=3, output_tokens=1)
+    engine = make_failing_engine(FrameworkFailedError("boom", usage=spent))
+    session_id = await engine.create_session()
+
+    with pytest.raises(TurnFailedError):
+        await engine.send_turn(session_id, "hi", agent_name="helper", requested_model_name="priced")
+
+    total = await engine.cost(session_id)
+    assert total.input_usd == pytest.approx(3e-6)
+    assert total.output_usd == pytest.approx(2e-6)
 
 
 async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> None:

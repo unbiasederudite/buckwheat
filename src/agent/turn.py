@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict
 
+from agent.cost import Cost
 from agent.messages import Message
 from agent.usage import Usage
 
@@ -15,6 +16,7 @@ class Turn(BaseModel):
         user_message: The user's Message.
         response_messages: The Messages produced in response.
         usage: Tokens consumed by the Turn.
+        cost: Estimated cost of those tokens.
         error_message: What went wrong if the Turn failed; None if it completed.
     """
 
@@ -25,4 +27,5 @@ class Turn(BaseModel):
     user_message: Message
     response_messages: list[Message]
     usage: Usage
+    cost: Cost
     error_message: str | None = None

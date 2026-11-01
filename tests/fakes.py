@@ -4,12 +4,16 @@ import asyncio
 from dataclasses import dataclass, field
 
 from agent.agent import Agent
+from agent.cost import Cost
 from agent.frameworks.base import FrameworkResult
 from agent.messages import Message, TextPart
 from agent.model import Model
 from agent.usage import Usage
 
 FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
+
+
+UNKNOWN_COST = Cost(input_usd=None, output_usd=None)
 
 
 class EchoFramework:
@@ -29,6 +33,25 @@ class EchoFramework:
         text = history[-1].parts[0].text
         assistant_message = Message(role="assistant", parts=[TextPart(text=f"echo: {text}")])
         return FrameworkResult(response_messages=[assistant_message], usage=FAKE_USAGE)
+
+
+class CachedFramework:
+    """A Framework whose Usage says 400 of its 1000 input tokens came from the prompt cache."""
+
+    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
+        """Reply with a fixed message and a Usage that includes cached input tokens.
+
+        Args:
+            agent: The Agent to run (unused).
+            model: The Model (unused).
+            history: All Messages so far (unused).
+
+        Returns:
+            A single assistant Message and the cached Usage.
+        """
+        reply = Message(role="assistant", parts=[TextPart(text="cached")])
+        usage = Usage(input_tokens=1000, output_tokens=0, cache_read_input_tokens=400)
+        return FrameworkResult(response_messages=[reply], usage=usage)
 
 
 class ShoutFramework:

@@ -1,11 +1,10 @@
-"""Real calls to a model provider; opt-in with `make live`, needs OPENAI_API_KEY in .env."""
+"""Real calls to a model provider; opt-in with `make live`, needs OPENAI_API_KEY set."""
 
 import json
 import os
 from pathlib import Path
 
 import pytest
-from dotenv import dotenv_values
 
 from agent.agent import Agent
 from agent.config import load_config
@@ -15,7 +14,13 @@ from agent.frameworks.completion import CompletionFramework
 from agent.memory.in_memory import InMemoryMemory
 from agent.model import Model
 
-pytestmark = pytest.mark.live
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(
+        not os.environ.get("OPENAI_API_KEY"),
+        reason="OPENAI_API_KEY is not set; `make live` loads it from .env",
+    ),
+]
 
 LIVE_MODEL_ID = os.environ.get("AGENT_LIVE_MODEL", "openai/gpt-4o-mini")
 LIVE_PARAMS = {"max_tokens": 40, "temperature": 0}
@@ -29,16 +34,7 @@ AGENT = Agent(
 
 
 @pytest.fixture
-def live_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for variable, value in dotenv_values(Path(__file__).parent.parent / ".env").items():
-        if value and variable not in os.environ:
-            monkeypatch.setenv(variable, value)
-    if not os.environ.get("OPENAI_API_KEY"):
-        pytest.skip("OPENAI_API_KEY is not set; put it in .env")
-
-
-@pytest.fixture
-def engine(live_environment: None) -> Engine:
+def engine() -> Engine:
     models = {
         "live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS),
         "bogus": Model(
@@ -60,6 +56,10 @@ async def test_a_real_turn_returns_a_response_message_and_counts_tokens(engine: 
     assert turn.response_messages[0].parts[0].text.strip()
     assert turn.usage.input_tokens > 0
     assert turn.usage.output_tokens > 0
+    assert turn.cost.input_usd is not None
+    assert turn.cost.input_usd > 0
+    assert turn.cost.output_usd is not None
+    assert turn.cost.output_usd > 0
 
 
 async def test_later_turns_see_earlier_ones(engine: Engine) -> None:
@@ -84,9 +84,7 @@ async def test_an_unknown_model_fails_the_turn_without_touching_history(engine: 
     assert await engine.history(session_id) == before
 
 
-async def test_an_engine_built_from_a_config_file_runs_a_real_turn(
-    live_environment: None, tmp_path: Path
-) -> None:
+async def test_an_engine_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
     config_data = {
         "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
         "frameworks": {"completion": {"type": "completion"}},

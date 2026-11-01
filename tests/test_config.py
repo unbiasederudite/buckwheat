@@ -29,12 +29,6 @@ VALID: dict[str, Any] = {
 }
 
 
-@pytest.fixture(autouse=True)
-def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep variables loaded from .env files from leaking between tests."""
-    monkeypatch.setattr(os, "environ", os.environ.copy())
-
-
 def write_config(directory: Path, config_data: dict[str, Any]) -> Path:
     path = directory / "config.json"
     path.write_text(json.dumps(config_data))
@@ -63,21 +57,12 @@ def test_dollar_brace_text_in_the_file_is_not_expanded(
     assert config.agents["helper"].instructions == "Costs ${PRICE}."
 
 
-def test_dotenv_next_to_the_config_is_loaded_into_the_environment(tmp_path: Path) -> None:
+def test_loading_a_config_does_not_touch_the_environment(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SOME_API_KEY=from-dotenv\n")
 
     load_config(write_config(tmp_path, VALID))
 
-    assert os.environ["SOME_API_KEY"] == "from-dotenv"
-
-
-def test_real_environment_wins_over_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".env").write_text("SOME_API_KEY=from-dotenv\n")
-    monkeypatch.setenv("SOME_API_KEY", "from-shell")
-
-    load_config(write_config(tmp_path, VALID))
-
-    assert os.environ["SOME_API_KEY"] == "from-shell"
+    assert "SOME_API_KEY" not in os.environ
 
 
 def test_missing_file_raises_config_error_naming_the_path(tmp_path: Path) -> None:
@@ -184,7 +169,11 @@ async def test_config_using_the_completion_framework_runs_a_turn_with_a_mocked_m
     turn = await engine.send_turn(session_id, "hi", agent_name="helper")
 
     assert turn.response_messages[0].parts[0].text == "hi from mock"
-    assert turn.usage == Usage(input_tokens=10, output_tokens=20)
+    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (10, 20)
+    assert turn.cost.input_usd is not None
+    assert turn.cost.input_usd > 0
+    assert turn.cost.output_usd is not None
+    assert turn.cost.output_usd > 0
 
 
 def test_library_settings_from_the_file_are_applied_when_building_the_engine(
@@ -207,3 +196,12 @@ def test_the_example_config_file_builds_an_engine(monkeypatch: pytest.MonkeyPatc
     example = Path(__file__).parent.parent / "config.example.json"
 
     Engine.from_config(load_config(example))
+
+
+def test_a_model_with_only_one_custom_price_fails_at_load_naming_the_model(tmp_path: Path) -> None:
+    models = {
+        "local": {"litellm_model_id": "my/llama", "litellm_params": {"input_cost_per_token": 1e-6}}
+    }
+
+    with pytest.raises(ConfigError, match=r"models\.local.*output_cost_per_token"):
+        load_config(write_config(tmp_path, {**VALID, "models": models}))

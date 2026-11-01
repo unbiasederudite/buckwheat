@@ -5,6 +5,8 @@ from typing import Any
 import litellm
 import pytest
 from litellm.exceptions import AuthenticationError
+from litellm.types.utils import PromptTokensDetailsWrapper
+from litellm.types.utils import Usage as LiteLLMUsage
 
 from agent.agent import Agent
 from agent.engine import Engine
@@ -47,7 +49,7 @@ async def test_request_carries_instructions_then_history_and_the_models_litellm_
     async def fake_acompletion(**kwargs: Any) -> SimpleNamespace:
         calls.append(kwargs)
         message = SimpleNamespace(content="ok")
-        usage = SimpleNamespace(prompt_tokens=7, completion_tokens=3)
+        usage = SimpleNamespace(prompt_tokens=7, completion_tokens=3, prompt_tokens_details=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
 
     monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
@@ -109,3 +111,42 @@ async def test_a_failing_call_does_not_print_litellms_help_banner_when_configure
 
     captured = capsys.readouterr()
     assert "Give Feedback" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("details", "cache_read", "cache_write"),
+    [
+        (PromptTokensDetailsWrapper(cached_tokens=40), 40, 0),
+        (PromptTokensDetailsWrapper(), 0, 0),
+        (PromptTokensDetailsWrapper(cached_tokens=10, cache_creation_tokens=30), 10, 30),
+        (None, 0, 0),
+    ],
+    ids=["cache_read", "no_counts", "cache_read_and_write", "no_details"],
+)
+async def test_cache_input_tokens_come_from_the_prompt_token_details(
+    monkeypatch: pytest.MonkeyPatch,
+    details: PromptTokensDetailsWrapper | None,
+    cache_read: int,
+    cache_write: int,
+) -> None:
+    async def fake_acompletion(**_: Any) -> SimpleNamespace:
+        message = SimpleNamespace(content="ok")
+        usage = LiteLLMUsage(
+            prompt_tokens=100,
+            completion_tokens=20,
+            total_tokens=120,
+            prompt_tokens_details=details,
+        )
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    model = Model(litellm_model_id="openai/gpt-4o")
+
+    result = await CompletionFramework().run(AGENT, model, [user_message("hi")])
+
+    assert result.usage == Usage(
+        input_tokens=100,
+        output_tokens=20,
+        cache_read_input_tokens=cache_read,
+        cache_write_input_tokens=cache_write,
+    )

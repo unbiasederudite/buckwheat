@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 from typing import Any, Self
 
-from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agent.agent import Agent
@@ -54,7 +53,6 @@ def load_config(path: Path | str) -> Config:
         The validated Config.
     """
     path = Path(path)
-    load_dotenv(path.parent / ".env", override=False)
     try:
         config_text = path.read_text()
     except (OSError, UnicodeDecodeError) as error:

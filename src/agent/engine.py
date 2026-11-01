@@ -6,6 +6,7 @@ from typing import Self
 
 from agent.agent import Agent
 from agent.config import Config
+from agent.cost import Cost
 from agent.exceptions import (
     ConfigError,
     FrameworkFailedError,
@@ -126,6 +127,21 @@ class Engine:
         turns = await self._memory.list_turns(session_id)
         return sum((turn.usage for turn in turns), Usage())
 
+    async def cost(self, session_id: str) -> Cost:
+        """Total the estimated cost of a Session.
+
+        Args:
+            session_id: The Session to total.
+
+        Returns:
+            The summed Cost of all the Session's Turns; a side is unknown if any Turn's is.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+        """
+        turns = await self._memory.list_turns(session_id)
+        return sum((turn.cost for turn in turns), Cost())
+
     async def send_turn(
         self, session_id: str, text: str, agent_name: str, requested_model_name: str | None = None
     ) -> Turn:
@@ -150,13 +166,15 @@ class Engine:
         with self._turn_slot(session_id):
             user_message = Message(role="user", parts=[TextPart(text=text)])
             history = [*await self.history(session_id), user_message]
-            framework_result, error = await self._run(agent, self._models[model_name], history)
+            model = self._models[model_name]
+            framework_result, error = await self._run(agent, model, history)
             turn = Turn(
                 agent_name=agent_name,
                 model_name=model_name,
                 user_message=user_message,
                 response_messages=framework_result.response_messages,
                 usage=framework_result.usage,
+                cost=model.cost(framework_result.usage),
                 error_message=None if error is None else _describe(error),
             )
             await self._memory.add_turn(session_id, turn)

@@ -20,6 +20,6 @@ test:
 	uv run pytest
 
 live:
-	uv run pytest -m live --no-cov
+	uv run --env-file .env pytest -m live --no-cov
 
 check: lint types test

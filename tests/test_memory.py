@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 import pytest
 
+from agent.cost import Cost
 from agent.exceptions import SessionNotFoundError
 from agent.memory.base import Memory, memory_registry
 from agent.memory.in_memory import InMemoryMemory
@@ -19,6 +20,7 @@ def make_turn(text: str) -> Turn:
         user_message=Message(role="user", parts=[TextPart(text=text)]),
         response_messages=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
         usage=Usage(input_tokens=1, output_tokens=2),
+        cost=Cost(),
     )
 
 

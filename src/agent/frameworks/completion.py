@@ -35,9 +35,15 @@ class CompletionFramework:
         assistant_message = Message(
             role="assistant", parts=[TextPart(text=completion.choices[0].message.content)]
         )
+        prompt_tokens_details = completion.usage.prompt_tokens_details
+        cache_read = prompt_tokens_details.cached_tokens if prompt_tokens_details else None
+        # Some providers send no write count, and then LiteLLM deletes the attribute.
+        cache_write = getattr(prompt_tokens_details, "cache_write_tokens", None)
         usage = Usage(
             input_tokens=completion.usage.prompt_tokens,
             output_tokens=completion.usage.completion_tokens,
+            cache_read_input_tokens=cache_read or 0,
+            cache_write_input_tokens=cache_write or 0,
         )
         return FrameworkResult(response_messages=[assistant_message], usage=usage)
 

@@ -9,6 +9,8 @@ import pytest
 
 # Must be set before litellm is imported: otherwise importing it downloads a price table.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# Also before the import: otherwise LiteLLM loads a .env it finds, hiding a missing variable.
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 
 
 def _check_local(host: object) -> None:
