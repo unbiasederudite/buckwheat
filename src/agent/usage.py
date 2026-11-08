@@ -2,22 +2,20 @@
 
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
+
+from agent.strict import StrictModel
 
 
-class Usage(BaseModel):
+class Usage(StrictModel):
     """Tokens consumed.
 
     Attributes:
         input_tokens: Tokens sent to the Model.
         output_tokens: Tokens the Model produced.
-        cache_read_input_tokens: The part of the input tokens that the provider served from its
-            prompt cache.
-        cache_write_input_tokens: The part of the input tokens that the provider wrote to its
-            prompt cache.
+        cache_read_input_tokens: Input tokens served from the prompt cache.
+        cache_write_input_tokens: Input tokens written to the prompt cache.
     """
-
-    model_config = ConfigDict(frozen=True)
 
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
@@ -29,7 +27,7 @@ class Usage(BaseModel):
         cache_tokens = self.cache_read_input_tokens + self.cache_write_input_tokens
         if cache_tokens > self.input_tokens:
             msg = (
-                f"cache_read_input_tokens {self.cache_read_input_tokens} and "
+                f"Invalid cache tokens: cache_read_input_tokens {self.cache_read_input_tokens} and "
                 f"cache_write_input_tokens {self.cache_write_input_tokens} together exceed "
                 f"input_tokens {self.input_tokens}"
             )

@@ -1,68 +1,71 @@
 """A Memory backend that keeps Sessions in process memory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import override
 from uuid import uuid4
 
-from agent.exceptions import SessionNotFoundError
-from agent.memory.base import memory_registry
+from pydantic import PrivateAttr
+
+from agent.exceptions import SessionBusyError, SessionNotFoundError
+from agent.memory.base import Memory
 from agent.turn import Turn
 
 
-@memory_registry.register("in_memory")
-class InMemoryMemory:
+@dataclass
+class _StoredSession:
+    agent_name: str
+    turns: list[Turn] = field(default_factory=list)
+
+
+@Memory.register_plugin("in_memory")
+class InMemoryMemory(Memory):
     """Keeps Sessions in a dict; everything is lost when the process ends."""
 
-    def __init__(self) -> None:
-        """Create an empty Memory."""
-        self._sessions: dict[str, list[Turn]] = {}
+    _sessions: dict[str, _StoredSession] = PrivateAttr(default_factory=dict)
+    _busy_session_ids: set[str] = PrivateAttr(default_factory=set)
 
-    async def create_session(self) -> str:
-        """Create an empty Session.
-
-        Returns:
-            The new Session's id.
-        """
+    @override
+    async def create_session(self, agent_name: str) -> str:
         session_id = uuid4().hex
-        self._sessions[session_id] = []
+        self._sessions[session_id] = _StoredSession(agent_name)
         return session_id
 
-    async def list_sessions(self) -> list[str]:
-        """List all Sessions.
+    @override
+    async def get_agent_name(self, session_id: str) -> str:
+        return self._find(session_id).agent_name
 
-        Returns:
-            The Session ids, oldest first.
-        """
+    @override
+    async def list_sessions(self) -> list[str]:
         return list(self._sessions)
 
+    @override
     async def delete_session(self, session_id: str) -> None:
-        """Delete a Session and its Turns.
-
-        Args:
-            session_id: The Session to delete.
-        """
         self._find(session_id)
         del self._sessions[session_id]
 
+    @override
     async def add_turn(self, session_id: str, turn: Turn) -> None:
-        """Append a Turn to a Session.
+        self._find(session_id).turns.append(turn)
 
-        Args:
-            session_id: The Session to append to.
-            turn: The Turn to append.
-        """
-        self._find(session_id).append(turn)
-
+    @override
     async def list_turns(self, session_id: str) -> list[Turn]:
-        """Read a Session's Turns.
+        return list(self._find(session_id).turns)
 
-        Args:
-            session_id: The Session to read.
+    @override
+    @asynccontextmanager
+    async def turn_slot(self, session_id: str) -> AsyncIterator[None]:
+        self._find(session_id)
+        if session_id in self._busy_session_ids:
+            raise SessionBusyError(session_id)
+        self._busy_session_ids.add(session_id)
+        try:
+            yield
+        finally:
+            self._busy_session_ids.discard(session_id)
 
-        Returns:
-            The Session's Turns, oldest first.
-        """
-        return list(self._find(session_id))
-
-    def _find(self, session_id: str) -> list[Turn]:
+    def _find(self, session_id: str) -> _StoredSession:
         try:
             return self._sessions[session_id]
         except KeyError:

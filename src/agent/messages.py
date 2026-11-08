@@ -2,18 +2,20 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from agent.strict import StrictModel
 
 
-class TextPart(BaseModel):
-    """A piece of plain text inside a Message."""
+class TextPart(StrictModel):
+    """A piece of plain text inside a Message.
 
-    model_config = ConfigDict(frozen=True)
+    Attributes:
+        text: The text.
+    """
 
     text: str
 
 
-class Message(BaseModel):
+class Message(StrictModel):
     """A framework-neutral entry in a Session's history.
 
     Attributes:
@@ -21,7 +23,10 @@ class Message(BaseModel):
         parts: The content of the Message.
     """
 
-    model_config = ConfigDict(frozen=True)
-
     role: Literal["user", "assistant"]
     parts: list[TextPart]
+
+    @property
+    def text(self) -> str:
+        """The text of all the parts, joined."""
+        return "".join(part.text for part in self.parts)

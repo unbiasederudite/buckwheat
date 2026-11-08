@@ -4,24 +4,10 @@ from collections.abc import Callable
 
 import pytest
 
-from agent.cost import Cost
-from agent.exceptions import SessionNotFoundError
-from agent.memory.base import Memory, memory_registry
+from agent.exceptions import SessionBusyError, SessionNotFoundError
+from agent.memory.base import Memory
 from agent.memory.in_memory import InMemoryMemory
-from agent.messages import Message, TextPart
-from agent.turn import Turn
-from agent.usage import Usage
-
-
-def make_turn(text: str) -> Turn:
-    return Turn(
-        agent_name="helper",
-        model_name="small",
-        user_message=Message(role="user", parts=[TextPart(text=text)]),
-        response_messages=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
-        usage=Usage(input_tokens=1, output_tokens=2),
-        cost=Cost(),
-    )
+from fakes import make_turn
 
 
 @pytest.fixture(params=[InMemoryMemory], ids=["in_memory"])
@@ -31,7 +17,7 @@ def memory(request: pytest.FixtureRequest) -> Memory:
 
 
 async def test_turns_are_read_back_in_the_order_they_were_added(memory: Memory) -> None:
-    session_id = await memory.create_session()
+    session_id = await memory.create_session("helper")
 
     await memory.add_turn(session_id, make_turn("one"))
     await memory.add_turn(session_id, make_turn("two"))
@@ -39,9 +25,20 @@ async def test_turns_are_read_back_in_the_order_they_were_added(memory: Memory) 
     assert await memory.list_turns(session_id) == [make_turn("one"), make_turn("two")]
 
 
+async def test_the_session_remembers_its_agent(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    assert await memory.get_agent_name(session_id) == "helper"
+
+
+async def test_reading_the_agent_of_an_unknown_session_raises(memory: Memory) -> None:
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        await memory.get_agent_name("missing")
+
+
 async def test_sessions_keep_separate_turns(memory: Memory) -> None:
-    first_session_id = await memory.create_session()
-    second_session_id = await memory.create_session()
+    first_session_id = await memory.create_session("helper")
+    second_session_id = await memory.create_session("helper")
 
     await memory.add_turn(first_session_id, make_turn("one"))
 
@@ -50,12 +47,20 @@ async def test_sessions_keep_separate_turns(memory: Memory) -> None:
 
 
 async def test_deleted_session_is_no_longer_listed(memory: Memory) -> None:
-    kept = await memory.create_session()
-    removed = await memory.create_session()
+    kept = await memory.create_session("helper")
+    removed = await memory.create_session("helper")
 
     await memory.delete_session(removed)
 
     assert await memory.list_sessions() == [kept]
+
+
+async def test_sessions_are_listed_oldest_first(memory: Memory) -> None:
+    first = await memory.create_session("helper")
+    second = await memory.create_session("helper")
+    third = await memory.create_session("helper")
+
+    assert await memory.list_sessions() == [first, second, third]
 
 
 async def test_reading_an_unknown_session_raises(memory: Memory) -> None:
@@ -73,5 +78,48 @@ async def test_deleting_an_unknown_session_raises(memory: Memory) -> None:
         await memory.delete_session("missing")
 
 
-def test_in_memory_backend_is_available_by_type_name_in_the_memory_registry() -> None:
-    assert isinstance(memory_registry.build({"type": "in_memory"}), InMemoryMemory)
+async def fail_inside_the_slot(memory: Memory, session_id: str) -> None:
+    async with memory.turn_slot(session_id):
+        msg = "bug"
+        raise RuntimeError(msg)
+
+
+async def test_a_session_cannot_be_claimed_for_a_turn_twice_at_once(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    async with memory.turn_slot(session_id):
+        with pytest.raises(SessionBusyError, match=session_id):
+            async with memory.turn_slot(session_id):
+                pass
+
+
+async def test_other_sessions_can_be_claimed_while_one_is_claimed(memory: Memory) -> None:
+    busy = await memory.create_session("helper")
+    other = await memory.create_session("helper")
+
+    async with memory.turn_slot(busy), memory.turn_slot(other):
+        pass
+
+
+async def test_a_claimed_session_is_released_when_the_turn_ends(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    async with memory.turn_slot(session_id):
+        pass
+    async with memory.turn_slot(session_id):
+        pass
+
+
+async def test_a_claimed_session_is_released_when_the_turn_fails(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    with pytest.raises(RuntimeError, match="bug"):
+        await fail_inside_the_slot(memory, session_id)
+    async with memory.turn_slot(session_id):
+        pass
+
+
+async def test_claiming_an_unknown_session_raises(memory: Memory) -> None:
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        async with memory.turn_slot("missing"):
+            pass

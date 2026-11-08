@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from agent.cost import Cost
 
@@ -52,3 +53,11 @@ def test_many_small_costs_add_up_without_visible_drift() -> None:
 
     assert total.input_usd == pytest.approx(1.5e-3)
     assert total.output_usd == pytest.approx(6e-3)
+
+
+@pytest.mark.parametrize("amount", [-0.01, float("nan")])
+def test_an_amount_cannot_be_negative_or_not_a_number(amount: float) -> None:
+    with pytest.raises(ValidationError):
+        Cost(input_usd=amount)
+    with pytest.raises(ValidationError):
+        Cost(output_usd=amount)

@@ -2,10 +2,12 @@
 
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
+
+from agent.strict import StrictModel
 
 
-class Cost(BaseModel):
+class Cost(StrictModel):
     """Estimated cost in US dollars.
 
     Attributes:
@@ -13,10 +15,8 @@ class Cost(BaseModel):
         output_usd: Cost of the output tokens; None when unknown.
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    input_usd: float | None = 0.0
-    output_usd: float | None = 0.0
+    input_usd: float | None = Field(default=0.0, ge=0)
+    output_usd: float | None = Field(default=0.0, ge=0)
 
     def __add__(self, other: Self) -> Self:
         """Add two Costs together.

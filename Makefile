@@ -2,7 +2,7 @@
 .PHONY: setup lint fix types test live check
 
 setup:
-	uv sync
+	uv sync --all-extras
 	uv run pre-commit install
 
 lint:

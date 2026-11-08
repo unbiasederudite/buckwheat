@@ -1,147 +1,202 @@
-"""Fakes used by the tests."""
+"""Fakes and builders shared by the tests."""
 
 import asyncio
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any
 
-from agent.agent import Agent
+import litellm
+import pytest
+from pydantic import ConfigDict, Field
+
+import sample_library
+from agent.agents.base import Agent, AgentResult
 from agent.cost import Cost
-from agent.frameworks.base import FrameworkResult
+from agent.exceptions import ConfigError
+from agent.manager import SessionManager
+from agent.memory.base import Memory
+from agent.memory.in_memory import InMemoryMemory
 from agent.messages import Message, TextPart
 from agent.model import Model
+from agent.session import Session
+from agent.turn import Turn
 from agent.usage import Usage
 
 FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
-
-
 UNKNOWN_COST = Cost(input_usd=None, output_usd=None)
 
 
-class EchoFramework:
-    """A Framework that replies with the last user text prefixed by 'echo: '."""
-
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Echo the text of the last Message.
-
-        Args:
-            agent: The Agent to run (unused).
-            model: The Model (unused).
-            history: All Messages so far, ending with the new user Message.
-
-        Returns:
-            A single assistant Message and a fixed Usage.
-        """
-        text = history[-1].parts[0].text
-        assistant_message = Message(role="assistant", parts=[TextPart(text=f"echo: {text}")])
-        return FrameworkResult(response_messages=[assistant_message], usage=FAKE_USAGE)
+def make_turn(text: str = "hi", cost: Cost | None = None) -> Turn:
+    """A completed Turn whose response echoes the text."""
+    return Turn(
+        model_name="small",
+        user_message=Message(role="user", parts=[TextPart(text=text)]),
+        response_messages=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
+        usage=Usage(input_tokens=1, output_tokens=2),
+        cost=Cost() if cost is None else cost,
+    )
 
 
-class CachedFramework:
-    """A Framework whose Usage says 400 of its 1000 input tokens came from the prompt cache."""
-
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Reply with a fixed message and a Usage that includes cached input tokens.
-
-        Args:
-            agent: The Agent to run (unused).
-            model: The Model (unused).
-            history: All Messages so far (unused).
-
-        Returns:
-            A single assistant Message and the cached Usage.
-        """
-        reply = Message(role="assistant", parts=[TextPart(text="cached")])
-        usage = Usage(input_tokens=1000, output_tokens=0, cache_read_input_tokens=400)
-        return FrameworkResult(response_messages=[reply], usage=usage)
+def _reply(text: str, usage: Usage = FAKE_USAGE) -> AgentResult:
+    message = Message(role="assistant", parts=[TextPart(text=text)])
+    return AgentResult(response_messages=[message], usage=usage)
 
 
-class ShoutFramework:
-    """A Framework that replies with the last user text in upper case."""
+class BrokenSetupMemory(InMemoryMemory):
+    """A Memory whose startup check always fails."""
 
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Shout the text of the last Message.
+    def check_setup(self) -> None:
+        msg = "no disk"
+        raise ConfigError(msg)
 
-        Args:
-            agent: The Agent to run (unused).
-            model: The Model (unused).
-            history: All Messages so far, ending with the new user Message.
 
-        Returns:
-            A single assistant Message and a fixed Usage.
-        """
-        assistant_message = Message(
-            role="assistant", parts=[TextPart(text=history[-1].parts[0].text.upper())]
-        )
-        return FrameworkResult(response_messages=[assistant_message], usage=FAKE_USAGE)
+class SettingReaderMemory(InMemoryMemory):
+    """A Memory that records a library setting at the moment its startup check runs."""
+
+    seen: list[bool] = Field(default_factory=list)
+
+    def check_setup(self) -> None:
+        self.seen.append(sample_library.verbose)
+
+
+class EchoAgent(Agent):
+    """An Agent that replies with the last user text prefixed by 'echo: '."""
+
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+        return _reply(f"echo: {history[-1].text}")
+
+
+class CachedAgent(Agent):
+    """An Agent whose Usage says 400 of its 1000 input tokens came from the prompt cache."""
+
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+        return _reply("cached", Usage(input_tokens=1000, cache_read_input_tokens=400))
+
+
+class ShoutAgent(Agent):
+    """An Agent that replies with the last user text in upper case."""
+
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+        return _reply(history[-1].text.upper())
 
 
 @dataclass(frozen=True)
 class Call:
-    """One call received by a RecordingFramework."""
+    """One call received by a RecordingAgent."""
 
-    agent: Agent
     model: Model
     history: list[Message]
 
 
-@dataclass
-class RecordingFramework:
-    """A Framework that echoes like EchoFramework and records what it was given."""
+class RecordingAgent(Agent):
+    """An Agent that echoes and records the Model and the history it was given."""
 
-    calls: list[Call] = field(default_factory=list)
+    calls: list[Call] = Field(default_factory=list)
 
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Record the call, then echo.
-
-        Args:
-            agent: The Agent to run.
-            model: The Model.
-            history: All Messages so far, ending with the new user Message.
-
-        Returns:
-            The echo result.
-        """
-        self.calls.append(Call(agent=agent, model=model, history=history))
-        return await EchoFramework().run(agent, model, history)
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+        self.calls.append(Call(model=model, history=history))
+        return _reply(f"echo: {history[-1].text}")
 
 
-@dataclass(frozen=True)
-class FailingFramework:
-    """A Framework that always raises the given error."""
+class FailingAgent(Agent):
+    """An Agent that always raises the given error."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     error: Exception
 
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Raise the configured error.
-
-        Args:
-            agent: The Agent to run (unused).
-            model: The Model (unused).
-            history: All Messages so far (unused).
-
-        Raises:
-            Exception: Always, the configured error.
-        """
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
         raise self.error
 
 
-@dataclass
-class BlockingFramework:
-    """A Framework that waits until released, signalling each time a run starts."""
+class FailsOnceAgent(Agent):
+    """An Agent that fails its first run and echoes afterwards."""
 
-    started: asyncio.Queue[None] = field(default_factory=asyncio.Queue)
-    release: asyncio.Event = field(default_factory=asyncio.Event)
+    failures: list[bool] = Field(default_factory=list)
 
-    async def run(self, agent: Agent, model: Model, history: list[Message]) -> FrameworkResult:
-        """Signal the start, wait for release, then echo.
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+        if not self.failures:
+            self.failures.append(True)
+            msg = "bug"
+            raise RuntimeError(msg)
+        return _reply(f"echo: {history[-1].text}")
 
-        Args:
-            agent: The Agent to run.
-            model: The Model.
-            history: All Messages so far, ending with the new user Message.
 
-        Returns:
-            The echo result.
-        """
+class BlockingAgent(Agent):
+    """An Agent that waits until released, signalling each time a run starts."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    started: asyncio.Queue[None] = Field(default_factory=asyncio.Queue)
+    release: asyncio.Event = Field(default_factory=asyncio.Event)
+
+    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
         self.started.put_nowait(None)
         await self.release.wait()
-        return await EchoFramework().run(agent, model, history)
+        return _reply(f"echo: {history[-1].text}")
+
+
+HELPER = EchoAgent(instructions="Be brief.", model_name="small")
+SMALL = Model(litellm_model_id="test/small")
+LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
+PRICED = Model(
+    litellm_model_id="test/priced",
+    litellm_params={"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6},
+)
+DEAR = Model(
+    litellm_model_id="test/dear",
+    litellm_params={"input_cost_per_token": 1e-5, "output_cost_per_token": 2e-5},
+)
+MODELS = {"small": SMALL, "large": LARGE, "priced": PRICED, "dear": DEAR}
+
+
+def make_manager(
+    agent: Agent = HELPER,
+    *,
+    models: Mapping[str, Model] = MODELS,
+    memory: Memory | None = None,
+) -> SessionManager:
+    """A SessionManager with one Agent, named `helper`."""
+    return SessionManager({"helper": agent}, models, InMemoryMemory() if memory is None else memory)
+
+
+async def make_session() -> Session:
+    """A new Session of the `helper` Agent in a SessionManager whose Agent echoes."""
+    return await make_manager().create_session("helper")
+
+
+def make_failing_manager(error: Exception) -> SessionManager:
+    agent = FailingAgent(instructions="Be brief.", model_name="small", error=error)
+    return make_manager(agent)
+
+
+def litellm_reply(
+    text: str | None = "ok", prompt_tokens: int = 7, completion_tokens: int = 3, usage: Any = None
+) -> SimpleNamespace:
+    """A reply shaped like LiteLLM's, with the given text and token counts."""
+    usage = usage or SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, prompt_tokens_details=None
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=text))], usage=usage
+    )
+
+
+def fake_litellm(
+    monkeypatch: pytest.MonkeyPatch, *replies: SimpleNamespace
+) -> list[dict[str, Any]]:
+    """Replace LiteLLM's completion with the given replies; return the requests it receives."""
+    requests: list[dict[str, Any]] = []
+    remaining = list(replies) or [litellm_reply()]
+
+    def completion(**kwargs: Any) -> SimpleNamespace:
+        requests.append(kwargs)
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    async def acompletion(**kwargs: Any) -> SimpleNamespace:
+        return completion(**kwargs)
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    return requests

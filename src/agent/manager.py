@@ -1,0 +1,71 @@
+"""The session manager: creating Sessions and getting existing ones."""
+
+from collections.abc import Mapping
+
+from agent.agents.base import Agent
+from agent.exceptions import NotAllowedError
+from agent.memory.base import Memory
+from agent.model import Model
+from agent.session import Session
+
+
+class SessionManager:
+    """Creates Sessions and gets existing ones."""
+
+    def __init__(
+        self,
+        agents: Mapping[str, Agent],
+        models: Mapping[str, Model],
+        memory: Memory,
+    ) -> None:
+        """Create a SessionManager.
+
+        Args:
+            agents: The available Agents, by name.
+            models: The available Models, by name.
+            memory: Where Sessions are stored.
+        """
+        self._agents = agents
+        self._models = models
+        self._memory = memory
+
+    async def create_session(self, agent_name: str) -> Session:
+        """Create an empty Session.
+
+        Args:
+            agent_name: Name of the Agent that runs the Session's Turns.
+
+        Returns:
+            The new Session.
+
+        Raises:
+            NotAllowedError: If the Agent is unknown.
+        """
+        agent = self._find_agent(agent_name)
+        session_id = await self._memory.create_session(agent_name)
+        return self._session(session_id, agent)
+
+    async def get_session(self, session_id: str) -> Session:
+        """Get an existing Session.
+
+        Args:
+            session_id: The id of the Session.
+
+        Returns:
+            The Session.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+            NotAllowedError: If the Session's Agent is no longer configured.
+        """
+        agent_name = await self._memory.get_agent_name(session_id)
+        return self._session(session_id, self._find_agent(agent_name))
+
+    def _find_agent(self, agent_name: str) -> Agent:
+        if agent_name not in self._agents:
+            msg = f"Unknown agent {agent_name!r}"
+            raise NotAllowedError(msg)
+        return self._agents[agent_name]
+
+    def _session(self, session_id: str, agent: Agent) -> Session:
+        return Session(session_id, agent, self._models, self._memory)

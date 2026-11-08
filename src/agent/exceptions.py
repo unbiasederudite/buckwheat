@@ -8,11 +8,15 @@ class ConfigError(Exception):
 
 
 class NotAllowedError(Exception):
-    """A Turn asked for something that is not available."""
+    """A request named an Agent or a Model that is not available."""
 
 
 class SessionNotFoundError(Exception):
-    """The requested Session does not exist."""
+    """The requested Session does not exist.
+
+    Attributes:
+        session_id: The id that was not found.
+    """
 
     def __init__(self, session_id: str) -> None:
         """Create the error.
@@ -25,7 +29,11 @@ class SessionNotFoundError(Exception):
 
 
 class SessionBusyError(Exception):
-    """The Session is already running a Turn."""
+    """The Session is already running a Turn.
+
+    Attributes:
+        session_id: The busy Session.
+    """
 
     def __init__(self, session_id: str) -> None:
         """Create the error.
@@ -37,8 +45,12 @@ class SessionBusyError(Exception):
         self.session_id = session_id
 
 
-class FrameworkFailedError(Exception):
-    """A Framework failed while running a Turn, after spending some tokens."""
+class AgentFailedError(Exception):
+    """An Agent run failed after spending tokens.
+
+    Attributes:
+        usage: Tokens spent before the failure.
+    """
 
     def __init__(self, error_message: str, usage: Usage) -> None:
         """Create the error.
@@ -52,4 +64,17 @@ class FrameworkFailedError(Exception):
 
 
 class TurnFailedError(Exception):
-    """A Turn failed; its Messages were discarded but its Usage was kept."""
+    """A Turn failed; its Usage was kept."""
+
+
+def describe_error(error: Exception) -> str:
+    """Describe an error by its class name and message.
+
+    Args:
+        error: The error to describe.
+
+    Returns:
+        `ClassName: message`, or only the class name if the error has no message.
+    """
+    error_type_name = type(error).__name__
+    return f"{error_type_name}: {error}" if str(error) else error_type_name

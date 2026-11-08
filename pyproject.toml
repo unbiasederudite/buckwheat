@@ -12,6 +12,12 @@ dependencies = [
     "pydantic>=2.14.2",
 ]
 
+[project.optional-dependencies]
+langgraph = [
+    "langchain-core>=1.4.7",
+    "langgraph>=1.2.19",
+]
+
 [build-system]
 requires = ["uv_build>=0.12.13,<0.13.0"]
 build-backend = "uv_build"
@@ -28,6 +34,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers --strict-config --cov=agent --cov-report=term-missing -m 'not live'"
@@ -41,12 +48,12 @@ filterwarnings = [
 [tool.mypy]
 strict = true
 python_version = "3.13"
-files = ["src", "tests"]
+files = ["src", "tests", "examples"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["src", "tests"]
+src = ["src", "tests", "examples"]
 
 [tool.ruff.lint]
 select = [

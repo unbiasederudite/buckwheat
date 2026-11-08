@@ -12,6 +12,10 @@ def apply_library_settings(library_settings: Mapping[str, Mapping[str, Any]]) ->
 
     Args:
         library_settings: Setting values by setting name, by module name.
+
+    Raises:
+        ConfigError: If a library cannot be imported, has no such setting, or gets a value of the
+            wrong kind.
     """
     for module_name, module_settings in library_settings.items():
         try:
