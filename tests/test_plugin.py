@@ -108,6 +108,20 @@ def test_a_missing_dependency_inside_a_builtin_is_not_reported_as_an_unknown_typ
         Greeter.get_plugin("needs_missing")
 
 
+@pytest.mark.parametrize(
+    ("type_name", "reason"),
+    [
+        ("raises_on_import", "RuntimeError: boom at import"),
+        ("imports_a_missing_name", "ImportError: cannot import name 'no_such_name'"),
+    ],
+)
+def test_a_builtin_that_fails_while_importing_is_a_config_error_with_the_reason(
+    type_name: str, reason: str
+) -> None:
+    with pytest.raises(ConfigError, match=rf"Cannot load type {type_name!r}: {reason}"):
+        Greeter.get_plugin(type_name)
+
+
 def test_unknown_type_containing_a_dot_is_reported_as_unknown() -> None:
     with pytest.raises(ConfigError, match=r"Unknown type 'rude\.polite'"):
         Greeter.get_plugin("rude.polite")

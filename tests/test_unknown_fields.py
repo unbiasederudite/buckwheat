@@ -3,7 +3,6 @@ from pydantic import BaseModel, ValidationError
 
 from agent.cost import Cost
 from agent.messages import Message, TextPart
-from agent.model import Completion
 from agent.turn import Turn
 from agent.usage import Usage
 
@@ -17,13 +16,11 @@ MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
         MESSAGE,
         Usage(),
         Cost(),
-        Completion(message=MESSAGE, usage=Usage()),
         Turn(
-            model_name="m",
+            requested_model_id="m",
             user_message=MESSAGE,
             response_messages=[],
-            usage=Usage(),
-            cost=Cost(),
+            spend={},
         ),
     ],
     ids=lambda instance: type(instance).__name__,

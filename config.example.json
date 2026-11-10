@@ -7,12 +7,16 @@
       "litellm_model_id": "openai/gpt-4o"
     }
   },
+  "tools": {
+    "current_time": {"type": "python", "path": "examples.tools:current_time"}
+  },
   "agents": {
     "simple_agent": {
       "type": "langgraph",
-      "instructions": "You are a helpful assistant. Answer briefly.",
+      "instructions": "You are a helpful assistant. Answer briefly. Use a tool when it helps.",
       "model_name": "gpt-4o-mini",
       "model_params": {"temperature": 0.2},
+      "tool_names": ["current_time"],
       "entrypoint": "examples.simple_agent:build_graph"
     }
   },

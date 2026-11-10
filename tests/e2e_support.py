@@ -1,0 +1,86 @@
+"""Helpers for end-to-end tests: a config file pointed at a scripted provider."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+from agent.bootstrap import build_session_manager
+from agent.config import load_config
+from agent.manager import SessionManager
+from agent.session import Session
+from scripted_provider import ScriptedProvider
+
+TOOLS = {
+    "add": "tool_samples:add",
+    "add_async": "tool_samples:add_async",
+    "greet": "tool_samples:greet",
+    "as_dict": "tool_samples:as_dict",
+    "fails": "tool_samples:fails",
+    "leaks_secret": "tool_samples:leaks_secret",
+}
+TOOL_LOOP = "examples.simple_agent:build_graph"
+SINGLE = "sample_graphs:build_single"
+
+
+def tool_agent(
+    tool_names: list[str],
+    entrypoint: str = TOOL_LOOP,
+    model_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The config entry of a LangGraph Agent that may use the named Tools."""
+    return {
+        "type": "langgraph",
+        "instructions": "Use the tools when they help.",
+        "model_name": "small",
+        "model_params": model_params or {},
+        "tool_names": tool_names,
+        "entrypoint": entrypoint,
+    }
+
+
+def make_config(
+    provider: ScriptedProvider,
+    *,
+    params: dict[str, Any] | None = None,
+    agents: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A config with two models, all the test tools and the given Agents (or two default ones)."""
+    litellm_params = {"api_base": provider.url, "num_retries": 0, "timeout": 10, **(params or {})}
+    default_agents = {
+        "assistant": tool_agent(["add", "greet"]),
+        "plain": {
+            "type": "langgraph",
+            "instructions": "Answer briefly.",
+            "model_name": "small",
+            "entrypoint": SINGLE,
+        },
+    }
+    return {
+        "models": {
+            "small": {"litellm_model_id": "openai/gpt-4o-mini", "litellm_params": litellm_params},
+            "large": {"litellm_model_id": "openai/gpt-4o", "litellm_params": litellm_params},
+        },
+        "tools": {name: {"type": "python", "path": path} for name, path in TOOLS.items()},
+        "agents": agents or default_agents,
+        "library_settings": {"litellm": {"suppress_debug_info": True}},
+    }
+
+
+def build_manager(tmp_path: Path, config: dict[str, Any]) -> SessionManager:
+    """Write the config to a file and build the SessionManager from it, as an application would."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    return build_session_manager(load_config(path))
+
+
+async def open_session(
+    tmp_path: Path,
+    provider: ScriptedProvider,
+    agent_name: str = "assistant",
+    *,
+    params: dict[str, Any] | None = None,
+    agents: dict[str, Any] | None = None,
+) -> Session:
+    """A new Session of the named Agent in a manager built from a config for the provider."""
+    manager = build_manager(tmp_path, make_config(provider, params=params, agents=agents))
+    return await manager.create_session(agent_name)

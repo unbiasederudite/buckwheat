@@ -7,15 +7,17 @@ from agent.exceptions import NotAllowedError
 from agent.memory.base import Memory
 from agent.model import Model
 from agent.session import Session
+from agent.tools.base import Tool
 
 
 class SessionManager:
-    """Creates Sessions and gets existing ones."""
+    """The entry point that creates Sessions and gets existing ones."""
 
     def __init__(
         self,
         agents: Mapping[str, Agent],
         models: Mapping[str, Model],
+        tools: Mapping[str, Tool],
         memory: Memory,
     ) -> None:
         """Create a SessionManager.
@@ -23,10 +25,12 @@ class SessionManager:
         Args:
             agents: The available Agents, by name.
             models: The available Models, by name.
+            tools: The available Tools, by name.
             memory: Where Sessions are stored.
         """
         self._agents = agents
         self._models = models
+        self._tools = tools
         self._memory = memory
 
     async def create_session(self, agent_name: str) -> Session:
@@ -68,4 +72,4 @@ class SessionManager:
         return self._agents[agent_name]
 
     def _session(self, session_id: str, agent: Agent) -> Session:
-        return Session(session_id, agent, self._models, self._memory)
+        return Session(session_id, agent, self._models, self._tools, self._memory)

@@ -21,7 +21,7 @@ class _StoredSession:
 
 @Memory.register_plugin("in_memory")
 class InMemoryMemory(Memory):
-    """Keeps Sessions in a dict; everything is lost when the process ends."""
+    """A Memory that keeps Sessions in a dict; everything is lost when the process ends."""
 
     _sessions: dict[str, _StoredSession] = PrivateAttr(default_factory=dict)
     _busy_session_ids: set[str] = PrivateAttr(default_factory=set)

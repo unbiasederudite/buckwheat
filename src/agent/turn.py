@@ -1,7 +1,10 @@
 """A Turn: one user message and the response it produces."""
 
+from pydantic import Field
+
 from agent.cost import Cost
 from agent.messages import Message
+from agent.spend import Spend
 from agent.strict import StrictModel
 from agent.usage import Usage
 
@@ -10,17 +13,27 @@ class Turn(StrictModel):
     """One user message and the response it produces.
 
     Attributes:
-        model_name: Name of the Model used.
+        requested_model_id: LiteLLM id of the Model requested.
+        offered_tool_names: Names of the Tools offered to the Agent.
         user_message: The user's Message.
-        response_messages: The Messages produced in response.
-        usage: Tokens consumed by the Turn.
-        cost: Estimated cost of those tokens.
+        response_messages: The Messages produced in response; none if the Turn failed.
+        spend: Tokens consumed and their cost, by the id of the model that answered.
         error_message: What went wrong, if the Turn failed.
     """
 
-    model_name: str
+    requested_model_id: str
+    offered_tool_names: list[str] = Field(default_factory=list)
     user_message: Message
     response_messages: list[Message]
-    usage: Usage
-    cost: Cost
+    spend: dict[str, Spend]
     error_message: str | None = None
+
+    @property
+    def usage(self) -> Usage:
+        """The tokens consumed by all the models, summed."""
+        return sum((spend.usage for spend in self.spend.values()), Usage())
+
+    @property
+    def cost(self) -> Cost:
+        """The cost of all the models, summed."""
+        return sum((spend.cost for spend in self.spend.values()), Cost())

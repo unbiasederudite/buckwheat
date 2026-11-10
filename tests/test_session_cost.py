@@ -3,55 +3,62 @@ import pytest
 from agent.cost import Cost
 from agent.exceptions import AgentFailedError, SessionNotFoundError, TurnFailedError
 from agent.memory.in_memory import InMemoryMemory
-from agent.model import Model
+from agent.spend import Spend
 from agent.usage import Usage
 from fakes import (
+    FAKE_COST,
     HELPER,
-    MODELS,
     UNKNOWN_COST,
-    CachedAgent,
+    AnsweredByAgent,
+    FailingAgent,
     make_failing_manager,
     make_manager,
     make_session,
+    make_turn,
 )
 
 
-async def test_turn_records_the_cost_of_its_tokens_for_the_model_it_used() -> None:
+async def test_turn_records_the_cost_the_agent_reported() -> None:
     session = await make_session()
 
-    turn = await session.send_turn("hi", requested_model_name="priced")
+    turn = await session.send_turn("hi")
 
-    assert turn.cost.input_usd == pytest.approx(1e-5)
-    assert turn.cost.output_usd == pytest.approx(1e-5)
-
-
-async def test_the_agents_model_params_do_not_change_the_models_prices() -> None:
-    agent = HELPER.model_copy(update={"model_params": {"temperature": 0}})
-    manager = make_manager(agent)
-    session = await manager.create_session("helper")
-
-    turn = await session.send_turn("hi", requested_model_name="priced")
-
-    assert turn.cost.input_usd == pytest.approx(1e-5)
-    assert turn.cost.output_usd == pytest.approx(1e-5)
+    assert turn.cost == FAKE_COST
+    assert turn.spend["test/small"].cost == FAKE_COST
 
 
-async def test_session_cost_adds_the_turns_even_when_they_used_different_models() -> None:
+async def test_turn_keeps_the_usage_and_cost_of_each_answering_model_apart() -> None:
+    mini = Usage(input_tokens=1000, output_tokens=100)
+    big = Usage(input_tokens=200, output_tokens=50)
+    answered = {
+        "gpt-4o-mini": Spend(usage=mini, cost=Cost(usd=0.5)),
+        "gpt-4o": Spend(usage=big, cost=Cost(usd=2.0)),
+    }
+    agent = AnsweredByAgent(instructions="Be brief.", model_name="small", answered=answered)
+    session = await make_manager(agent).create_session("helper")
+
+    turn = await session.send_turn("hi")
+
+    assert list(turn.spend) == ["gpt-4o-mini", "gpt-4o"]
+    assert turn.spend == answered
+    assert turn.usage == mini + big
+    assert turn.cost == Cost(usd=2.5)
+
+
+async def test_session_cost_adds_the_costs_of_its_turns() -> None:
     session = await make_session()
 
-    for model_name in ("priced", "dear"):
-        await session.send_turn("hi", requested_model_name=model_name)
+    await session.send_turn("one")
+    await session.send_turn("two")
 
-    total = await session.cost()
-    assert total.input_usd == pytest.approx(1e-5 + 1e-4)
-    assert total.output_usd == pytest.approx(1e-5 + 1e-4)
+    assert await session.cost() == FAKE_COST + FAKE_COST
 
 
 async def test_session_cost_is_unknown_when_any_turn_has_an_unknown_cost() -> None:
-    session = await make_session()
-
-    for model_name in ("priced", "small"):
-        await session.send_turn("hi", requested_model_name=model_name)
+    memory = InMemoryMemory()
+    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    await memory.add_turn(session.session_id, make_turn(cost=Cost(usd=1.0)))
+    await memory.add_turn(session.session_id, make_turn(cost=UNKNOWN_COST))
 
     assert await session.cost() == UNKNOWN_COST
 
@@ -72,55 +79,30 @@ async def test_cost_of_a_session_deleted_from_the_memory_raises() -> None:
         await session.cost()
 
 
-async def test_a_turn_that_failed_before_spending_tokens_costs_zero_on_a_priced_model() -> None:
+async def test_a_turn_that_failed_before_spending_tokens_costs_zero() -> None:
     manager = make_failing_manager(RuntimeError("bug"))
     session = await manager.create_session("helper")
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("hi", requested_model_name="priced")
+        await session.send_turn("hi")
 
     assert await session.cost() == Cost()
 
 
-async def test_each_turn_keeps_the_cost_of_its_own_model() -> None:
-    memory = InMemoryMemory()
-    manager = make_manager(HELPER, memory=memory)
-    session = await manager.create_session("helper")
-
-    for model_name in ("priced", "dear", "small"):
-        await session.send_turn("hi", requested_model_name=model_name)
-
-    costs = [turn.cost for turn in await memory.list_turns(session.session_id)]
-    assert costs[0].input_usd == pytest.approx(1e-5)
-    assert costs[1].input_usd == pytest.approx(1e-4)
-    assert costs[2] == UNKNOWN_COST
-
-
-async def test_cache_read_input_tokens_are_kept_summed_and_priced_with_the_cache_discount() -> None:
-    known = Model(litellm_model_id="openai/gpt-4o-mini")
-    cached = CachedAgent(instructions="Be brief.", model_name="small")
-    manager = make_manager(cached, models={**MODELS, "small": known})
-    session = await manager.create_session("helper")
-
-    turn = await session.send_turn("hi")
-    await session.send_turn("again")
-
-    assert turn.usage.cache_read_input_tokens == 400
-    assert (await session.usage()).cache_read_input_tokens == 800
-    undiscounted = known.cost(Usage(input_tokens=1000))
-    assert turn.cost.input_usd is not None
-    assert undiscounted.input_usd is not None
-    assert turn.cost.input_usd < undiscounted.input_usd
-
-
-async def test_failed_turn_keeps_the_cost_of_the_tokens_it_spent() -> None:
-    spent = Usage(input_tokens=3, output_tokens=1)
-    manager = make_failing_manager(AgentFailedError("boom", usage=spent))
-    session = await manager.create_session("helper")
+async def test_failed_turn_keeps_the_usage_and_cost_of_the_model_that_answered() -> None:
+    spent = Usage(input_tokens=1000, output_tokens=100)
+    agent = FailingAgent(
+        instructions="Be brief.",
+        model_name="small",
+        error=AgentFailedError("boom"),
+        spent={"gpt-4o": Spend(usage=spent, cost=Cost(usd=0.75))},
+    )
+    session = await make_manager(agent).create_session("helper")
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("hi", requested_model_name="priced")
+        await session.send_turn("hi")
 
-    total = await session.cost()
-    assert total.input_usd == pytest.approx(3e-6)
-    assert total.output_usd == pytest.approx(2e-6)
+    assert await session.cost() == Cost(usd=0.75)
+    [turn] = await session._memory.list_turns(session.session_id)
+    assert list(turn.spend) == ["gpt-4o"]
+    assert turn.usage == spent

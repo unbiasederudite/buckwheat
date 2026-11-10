@@ -4,7 +4,7 @@ from collections.abc import Callable
 from importlib import import_module
 from typing import ClassVar, Self
 
-from agent.exceptions import ConfigError
+from agent.exceptions import ConfigError, describe_error
 from agent.loader import load_object
 from agent.strict import StrictModel
 
@@ -119,6 +119,9 @@ class Plugin(StrictModel):
                 ):
                     msg = f"Cannot load type {type_name!r}: {error}"
                     raise ConfigError(msg) from error
+            except Exception as error:
+                msg = f"Cannot load type {type_name!r}: {describe_error(error)}"
+                raise ConfigError(msg) from error
             if type_name not in cls._plugins:
                 msg = f"Unknown type {type_name!r}"
                 raise ConfigError(msg)

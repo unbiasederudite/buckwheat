@@ -4,41 +4,28 @@ from pydantic import ValidationError
 from agent.usage import Usage
 
 
-def test_usages_add_every_token_count() -> None:
-    first = Usage(
-        input_tokens=100, output_tokens=7, cache_read_input_tokens=40, cache_write_input_tokens=20
-    )
-    second = Usage(
-        input_tokens=50, output_tokens=3, cache_read_input_tokens=10, cache_write_input_tokens=5
-    )
+def test_usages_add_their_input_and_output_tokens() -> None:
+    first = Usage(input_tokens=100, output_tokens=7)
+    second = Usage(input_tokens=50, output_tokens=3)
 
-    assert first + second == Usage(
-        input_tokens=150, output_tokens=10, cache_read_input_tokens=50, cache_write_input_tokens=25
-    )
+    assert first + second == Usage(input_tokens=150, output_tokens=10)
 
 
-def test_no_input_tokens_are_cached_by_default() -> None:
-    assert Usage(input_tokens=10).cache_read_input_tokens == 0
+def test_the_default_usage_is_zero_and_changes_nothing_when_added() -> None:
+    usage = Usage(input_tokens=5, output_tokens=2)
+
+    assert Usage() == Usage(input_tokens=0, output_tokens=0)
+    assert Usage() + usage == usage
+    assert usage + Usage() == usage
 
 
-@pytest.mark.parametrize("cached", [-1, 11])
-def test_cache_read_input_tokens_must_be_between_zero_and_the_input_tokens(cached: int) -> None:
-    with pytest.raises(ValidationError, match="cache_read_input_tokens"):
-        Usage(input_tokens=10, cache_read_input_tokens=cached)
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_write_input_tokens"],
-)
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens"])
 def test_no_token_count_can_be_negative(field: str) -> None:
     with pytest.raises(ValidationError, match=field):
         Usage(**{field: -1})
 
 
-def test_read_and_write_cache_tokens_together_cannot_exceed_the_input_tokens() -> None:
-    with pytest.raises(ValidationError, match=r"Invalid cache tokens: .*together exceed"):
-        Usage(input_tokens=10, cache_read_input_tokens=6, cache_write_input_tokens=6)
-
-    exact = Usage(input_tokens=10, cache_read_input_tokens=6, cache_write_input_tokens=4)
-    assert exact.cache_write_input_tokens == 4
+@pytest.mark.parametrize("field", ["cache_read_input_tokens", "cache_write_input_tokens"])
+def test_cache_counts_are_not_part_of_usage(field: str) -> None:
+    with pytest.raises(ValidationError, match=field):
+        Usage(input_tokens=10, **{field: 1})

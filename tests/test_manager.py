@@ -16,7 +16,7 @@ async def test_a_created_session_is_stored_and_runs_turns() -> None:
 
     assert await memory.list_sessions() == [session.session_id]
     turn = await session.send_turn("hi")
-    assert turn.response_messages[0].parts[0].text == "echo: hi"
+    assert turn.response_messages[0].text == "echo: hi"
 
 
 async def test_a_session_for_an_unknown_agent_is_rejected_and_nothing_is_created() -> None:
@@ -31,15 +31,15 @@ async def test_a_session_for_an_unknown_agent_is_rejected_and_nothing_is_created
 
 async def test_each_session_runs_its_own_agent() -> None:
     agents = {"plain": HELPER, "loud": ShoutAgent(instructions="Be brief.", model_name="small")}
-    manager = SessionManager(agents, MODELS, InMemoryMemory())
+    manager = SessionManager(agents, MODELS, {}, InMemoryMemory())
     plain = await manager.create_session("plain")
     loud = await manager.create_session("loud")
 
     plain_turn = await plain.send_turn("hi")
     loud_turn = await loud.send_turn("hi")
 
-    assert plain_turn.response_messages[0].parts[0].text == "echo: hi"
-    assert loud_turn.response_messages[0].parts[0].text == "HI"
+    assert plain_turn.response_messages[0].text == "echo: hi"
+    assert loud_turn.response_messages[0].text == "HI"
 
 
 async def test_sessions_keep_separate_histories() -> None:

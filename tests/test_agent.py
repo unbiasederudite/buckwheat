@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from agent.agents.base import Agent
+from agent.ledger import SpendLedger
 from agent.messages import Message, TextPart
 from agent.model import Model
 from fakes import EchoAgent, RecordingAgent
@@ -11,20 +12,19 @@ def test_model_params_default_to_empty() -> None:
     assert EchoAgent(instructions="x", model_name="small").model_params == {}
 
 
-@pytest.mark.parametrize("param", ["model", "messages", "stream"])
-def test_model_params_cannot_set_what_the_request_sets_itself(param: str) -> None:
-    expected = rf"Invalid 'model_params': '{param}' is not supported"
-    with pytest.raises(ValidationError, match=expected):
-        EchoAgent(instructions="x", model_name="small", model_params={param: "x"})
+async def test_price_params_in_model_params_are_passed_on_and_win_over_the_models() -> None:
+    prices = {"input_cost_per_token": 1e-6, "output_cost_per_token": 3e-6}
+    agent = RecordingAgent(instructions="x", model_name="small", model_params=prices)
+    model = Model(
+        litellm_model_id="x/y",
+        litellm_params={"input_cost_per_token": 5e-6, "output_cost_per_token": 5e-6},
+    )
 
+    await agent.run(
+        model, [Message(role="user", parts=[TextPart(text="hi")])], spend_ledger=SpendLedger()
+    )
 
-@pytest.mark.parametrize("price_param", ["input_cost_per_token", "output_cost_per_token"])
-def test_model_params_cannot_set_prices_because_they_belong_to_the_model(
-    price_param: str,
-) -> None:
-    expected = rf"Invalid 'model_params': sets '{price_param}'"
-    with pytest.raises(ValidationError, match=expected):
-        EchoAgent(instructions="x", model_name="small", model_params={price_param: 1e-6})
+    assert agent.calls[0].model.litellm_params == prices
 
 
 async def test_run_gives_the_agents_plugin_the_history_and_the_model_with_params_merged() -> None:
@@ -32,14 +32,14 @@ async def test_run_gives_the_agents_plugin_the_history_and_the_model_with_params
     model = Model(litellm_model_id="x/y", litellm_params={"temperature": 1.0, "timeout": 30})
     history = [Message(role="user", parts=[TextPart(text="hi")])]
 
-    result = await agent.run(model, history)
+    response_messages = await agent.run(model, history, spend_ledger=SpendLedger())
 
     call = agent.calls[0]
     assert call.history == history
     assert call.model.litellm_model_id == "x/y"
     assert call.model.litellm_params == {"temperature": 0.1, "timeout": 30}
     reply = Message(role="assistant", parts=[TextPart(text="echo: hi")])
-    assert result.response_messages == [reply]
+    assert response_messages == [reply]
 
 
 def test_a_plugin_that_does_not_implement_run_cannot_be_created() -> None:

@@ -9,7 +9,7 @@ from agent.turn import Turn
 
 
 class Memory(Plugin):
-    """Stores the Turns of each Session."""
+    """The storage of each Session's Turns."""
 
     _plugins: ClassVar[dict[str, type[Plugin]]] = {}
     _package_name: ClassVar[str] = "agent.memory"

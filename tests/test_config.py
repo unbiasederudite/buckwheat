@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,8 +12,10 @@ from agent.bootstrap import build_session_manager
 from agent.config import Config, load_config
 from agent.exceptions import ConfigError
 from agent.memory.in_memory import InMemoryMemory
+from agent.messages import ToolResultPart
+from agent.tools.python import PythonTool
 from agent.usage import Usage
-from fakes import EchoAgent
+from fakes import EchoAgent, fake_litellm, litellm_reply, litellm_tool_call
 
 VALID: dict[str, Any] = {
     "models": {
@@ -144,7 +147,7 @@ async def test_session_manager_built_from_a_config_file_runs_a_turn(tmp_path: Pa
 
     turn = await session.send_turn("hi")
 
-    assert turn.response_messages[0].parts[0].text == "echo: hi"
+    assert turn.response_messages[0].text == "echo: hi"
     assert await session.usage() == Usage(input_tokens=10, output_tokens=5)
 
 
@@ -242,12 +245,10 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
 
     turn = await session.send_turn("hi")
 
-    assert turn.response_messages[0].parts[0].text == "hi from mock"
+    assert turn.response_messages[0].text == "hi from mock"
     assert (turn.usage.input_tokens, turn.usage.output_tokens) == (10, 20)
-    assert turn.cost.input_usd is not None
-    assert turn.cost.input_usd > 0
-    assert turn.cost.output_usd is not None
-    assert turn.cost.output_usd > 0
+    assert turn.cost.usd is not None
+    assert turn.cost.usd > 0
 
 
 def test_library_settings_from_the_file_are_applied_when_building_the_session_manager(
@@ -309,14 +310,93 @@ async def test_the_example_agent_runs_a_turn_with_a_mocked_model(example_config:
 
     turn = await session.send_turn("hi")
 
-    assert turn.response_messages[0].parts[0].text == "from the example"
+    assert turn.response_messages[0].text == "from the example"
     assert (turn.usage.input_tokens, turn.usage.output_tokens) == (10, 20)
 
 
-def test_a_model_with_only_one_custom_price_fails_at_load_naming_the_model(tmp_path: Path) -> None:
-    models = {
-        "local": {"litellm_model_id": "my/llama", "litellm_params": {"input_cost_per_token": 1e-6}}
-    }
+async def test_the_example_agent_answers_a_turn_that_offers_no_tools(
+    monkeypatch: pytest.MonkeyPatch, example_config: Config
+) -> None:
+    requests = fake_litellm(monkeypatch, litellm_reply("Hello."))
+    session = await build_session_manager(example_config).create_session("simple_agent")
 
-    with pytest.raises(ConfigError, match=r"models\.local[\s\S]*output_cost_per_token"):
-        load_config(write_config(tmp_path, {**VALID, "models": models}))
+    turn = await session.send_turn("hi", offered_tool_names=[])
+
+    assert turn.response_messages[0].text == "Hello."
+    assert "tools" not in requests[0]
+
+
+async def test_the_example_agent_runs_its_tool_with_a_mocked_model(
+    monkeypatch: pytest.MonkeyPatch, example_config: Config
+) -> None:
+    call = litellm_tool_call("c1", "current_time", '{"timezone": "Europe/Kyiv"}')
+    fake_litellm(
+        monkeypatch, litellm_reply(None, tool_calls=[call]), litellm_reply("It is 14:05 in Kyiv.")
+    )
+    manager = build_session_manager(example_config)
+    session = await manager.create_session("simple_agent")
+
+    turn = await session.send_turn("What time is it in Kyiv?")
+
+    assert turn.offered_tool_names == ["current_time"]
+    assert [message.role for message in turn.response_messages] == [
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    result = turn.response_messages[1].parts[0]
+    assert isinstance(result, ToolResultPart)
+    assert not result.is_error
+    assert datetime.fromisoformat(result.text).utcoffset() is not None
+    assert turn.response_messages[2].text == "It is 14:05 in Kyiv."
+
+
+TOOL_ENTRY = {"type": "python", "path": "tool_samples:add"}
+
+
+def test_tools_load_by_name_and_agents_name_the_ones_they_use(tmp_path: Path) -> None:
+    agent_entry = {**VALID["agents"]["helper"], "tool_names": ["add"]}
+    config_data = {**VALID, "tools": {"add": TOOL_ENTRY}, "agents": {"helper": agent_entry}}
+
+    config = load_config(write_config(tmp_path, config_data))
+
+    assert isinstance(config.tools["add"], PythonTool)
+    assert config.agents["helper"].tool_names == ["add"]
+
+
+def test_tools_and_tool_names_default_to_empty(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, VALID))
+
+    assert config.tools == {}
+    assert config.agents["helper"].tool_names == []
+
+
+def test_an_agent_naming_an_unknown_tool_fails_at_load_naming_both(tmp_path: Path) -> None:
+    agent_entry = {**VALID["agents"]["helper"], "tool_names": ["nowhere"]}
+
+    with pytest.raises(ConfigError, match="Agent 'helper' names unknown tool 'nowhere'"):
+        load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
+
+
+def test_a_tool_entry_without_a_type_fails_at_load_naming_where(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"tools\.add"):
+        load_config(write_config(tmp_path, {**VALID, "tools": {"add": {"path": "x:y"}}}))
+
+
+def test_plugins_lists_the_tools_by_their_location(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, {**VALID, "tools": {"add": TOOL_ENTRY}}))
+
+    plugins = config.plugins()
+
+    assert list(plugins) == ["memory", "tools.add", "agents.helper"]
+    assert plugins["tools.add"] is config.tools["add"]
+
+
+def test_a_tool_that_fails_its_startup_check_stops_the_build_naming_the_tool(
+    tmp_path: Path,
+) -> None:
+    tool_entry = {"type": "python", "path": "tool_samples:no_hint"}
+    config = load_config(write_config(tmp_path, {**VALID, "tools": {"bad": tool_entry}}))
+
+    with pytest.raises(ConfigError, match=r"Cannot set up tools\.bad: Invalid 'path'"):
+        build_session_manager(config)

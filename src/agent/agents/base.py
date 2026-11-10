@@ -1,27 +1,16 @@
 """Agents, run by the framework of their plugin."""
 
 from abc import abstractmethod
-from typing import Any, ClassVar, Self
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
+from agent.ledger import SpendLedger
 from agent.messages import Message
-from agent.model import PRICE_PARAMS, UNSUPPORTED_PARAMS, Model
+from agent.model import Model
 from agent.plugin import Plugin
-from agent.strict import StrictModel
-from agent.usage import Usage
-
-
-class AgentResult(StrictModel):
-    """What an Agent produced for a Turn.
-
-    Attributes:
-        response_messages: The Messages produced in response.
-        usage: Tokens consumed.
-    """
-
-    response_messages: list[Message]
-    usage: Usage
+from agent.tools.base import Tool
 
 
 class Agent(Plugin):
@@ -31,6 +20,7 @@ class Agent(Plugin):
         instructions: What the Agent is told to do.
         model_name: Name of the Model the Agent normally uses.
         model_params: Extra arguments for the Model's calls; they win over the Model's own.
+        tool_names: Names of the configured Tools the Agent may use.
     """
 
     _plugins: ClassVar[dict[str, type[Plugin]]] = {}
@@ -39,49 +29,54 @@ class Agent(Plugin):
     instructions: str
     model_name: str
     model_params: dict[str, Any] = Field(default_factory=dict)
+    tool_names: list[str] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def _model_params_do_not_set_prices(self) -> Self:
-        for param in PRICE_PARAMS:
-            if param in self.model_params:
-                msg = f"Invalid 'model_params': sets {param!r}; prices belong to the Model"
-                raise ValueError(msg)
-        return self
-
-    @model_validator(mode="after")
-    def _model_params_are_supported(self) -> Self:
-        for param in UNSUPPORTED_PARAMS:
-            if param in self.model_params:
-                msg = f"Invalid 'model_params': {param!r} is not supported"
-                raise ValueError(msg)
-        return self
-
-    async def run(self, model: Model, history: list[Message]) -> AgentResult:
+    async def run(
+        self,
+        model: Model,
+        history: list[Message],
+        tools: Mapping[str, Tool] | None = None,
+        *,
+        spend_ledger: SpendLedger,
+    ) -> list[Message]:
         """Run the Agent once.
 
         Args:
             model: The Model for the Turn.
             history: All Messages so far, ending with the new user Message.
+            tools: The Tools the Agent may call during the run, by name; none if omitted.
+            spend_ledger: Where every model call of the run records its tokens and cost.
 
         Returns:
-            The response Messages and the Usage.
+            The response Messages.
 
         Raises:
-            AgentFailedError: If the run fails; the error carries the tokens spent.
+            AgentFailedError: If the run fails.
         """
-        return await self._run(model.with_params(self.model_params), history)
+        return await self._run(
+            model.with_params(self.model_params), history, tools or {}, spend_ledger=spend_ledger
+        )
 
     @abstractmethod
-    async def _run(self, model: Model, history: list[Message]) -> AgentResult:
+    async def _run(
+        self,
+        model: Model,
+        history: list[Message],
+        tools: Mapping[str, Tool],
+        *,
+        spend_ledger: SpendLedger,
+    ) -> list[Message]:
         """Run the Agent on its framework.
 
         Args:
             model: The Model with the Agent's parameters already merged in.
             history: All Messages so far, ending with the new user Message.
+            tools: The Tools the Agent may call during the run, by name.
+            spend_ledger: Where every model call of the run records its tokens and cost.
 
         Returns:
-            The response Messages and the Usage.
+            The response Messages.
 
         Raises:
-            AgentFailedError: If the run fails; the error carries the tokens spent.
+            AgentFailedError: If the run fails.
         """

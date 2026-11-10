@@ -13,12 +13,14 @@ from agent.manager import SessionManager
 from agent.memory.in_memory import InMemoryMemory
 from agent.messages import Message, TextPart
 from agent.session import Session
+from agent.spend import Spend
+from agent.tools.base import Tool
 from agent.usage import Usage
 from fakes import (
+    FAKE_COST,
     HELPER,
     LARGE,
     MODELS,
-    UNKNOWN_COST,
     BlockingAgent,
     FailingAgent,
     FailsOnceAgent,
@@ -30,7 +32,7 @@ from fakes import (
 
 
 async def texts(session: Session) -> list[str]:
-    return [message.parts[0].text for message in await session.history()]
+    return [message.text for message in await session.history()]
 
 
 async def test_send_turn_returns_the_user_message_and_the_echoed_response_messages() -> None:
@@ -67,7 +69,7 @@ async def test_turn_carries_the_usage_reported_by_the_agent() -> None:
     turn = await session.send_turn("hi")
 
     assert turn.usage == Usage(input_tokens=10, output_tokens=5)
-    assert turn.cost == UNKNOWN_COST
+    assert turn.cost == FAKE_COST
 
 
 async def test_session_usage_is_the_sum_of_its_turns() -> None:
@@ -84,14 +86,14 @@ async def test_session_usage_is_the_sum_of_its_turns() -> None:
     assert await other.usage() == Usage()
 
 
-async def test_turn_records_the_model_with_the_default_applying() -> None:
+async def test_turn_records_the_litellm_id_of_the_model_with_the_default_applying() -> None:
     session = await make_session()
 
     default_turn = await session.send_turn("hi")
     chosen_turn = await session.send_turn("hi", requested_model_name="large")
 
-    assert default_turn.model_name == "small"
-    assert chosen_turn.model_name == "large"
+    assert default_turn.requested_model_id == "test/small"
+    assert chosen_turn.requested_model_id == "test/large"
 
 
 @pytest.mark.parametrize("requested_model_name", ["gigantic", ""])
@@ -108,7 +110,7 @@ async def test_an_unknown_requested_model_is_rejected_and_nothing_is_stored(
 
 async def test_an_agent_whose_own_model_is_unknown_is_rejected_naming_the_model() -> None:
     lost = HELPER.model_copy(update={"model_name": "gigantic"})
-    manager = SessionManager({"lost": lost}, MODELS, InMemoryMemory())
+    manager = SessionManager({"lost": lost}, MODELS, {}, InMemoryMemory())
     session = await manager.create_session("lost")
 
     with pytest.raises(NotAllowedError, match="Unknown model 'gigantic'"):
@@ -122,9 +124,71 @@ async def test_agent_runs_on_the_requested_model_and_history_keeps_only_the_conv
 
     await session.send_turn("hi", requested_model_name="large")
 
-    assert recorder.calls[0].history[0].parts[0].text == "hi"
+    assert recorder.calls[0].history[0].text == "hi"
     assert recorder.calls[0].model == LARGE
     assert await texts(session) == ["hi", "echo: hi"]
+
+
+async def test_agent_receives_the_tools_it_names() -> None:
+    add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
+    other = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
+    manager = make_manager(recorder, tools={"add": add, "greet": other})
+    session = await manager.create_session("helper")
+
+    await session.send_turn("hi")
+
+    assert recorder.calls[0].tools == {"add": add}
+
+
+async def test_an_offered_tool_list_replaces_the_agents_tools_and_is_stored_on_the_turn() -> None:
+    add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
+    greet = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
+    session = await make_manager(recorder, tools={"add": add, "greet": greet}).create_session(
+        "helper"
+    )
+
+    default_turn = await session.send_turn("hi")
+    replaced_turn = await session.send_turn("hi", offered_tool_names=["greet"])
+    none_turn = await session.send_turn("hi", offered_tool_names=[])
+
+    assert [call.tools for call in recorder.calls] == [{"add": add}, {"greet": greet}, {}]
+    assert [t.offered_tool_names for t in (default_turn, replaced_turn, none_turn)] == [
+        ["add"],
+        ["greet"],
+        [],
+    ]
+
+
+async def test_an_offered_tool_that_is_not_configured_is_not_allowed() -> None:
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
+    session = await make_manager(recorder).create_session("helper")
+
+    with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
+        await session.send_turn("hi", offered_tool_names=["gone"])
+
+    assert recorder.calls == []
+    assert await texts(session) == []
+
+
+async def test_agent_without_tool_names_receives_no_tools() -> None:
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
+    session = await make_manager(recorder).create_session("helper")
+
+    await session.send_turn("hi")
+
+    assert recorder.calls[0].tools == {}
+
+
+async def test_an_agent_naming_a_tool_that_is_not_configured_is_not_allowed() -> None:
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["gone"])
+    session = await make_manager(recorder).create_session("helper")
+
+    with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
+        await session.send_turn("hi")
+
+    assert recorder.calls == []
 
 
 async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> None:
@@ -145,7 +209,9 @@ async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> No
 
 async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> None:
     spent = Usage(input_tokens=3, output_tokens=1)
-    manager = make_failing_manager(AgentFailedError("boom", usage=spent))
+    manager = make_failing_manager(
+        AgentFailedError("boom"), {"test/small": Spend(usage=spent, cost=FAKE_COST)}
+    )
     session = await manager.create_session("helper")
 
     with pytest.raises(TurnFailedError, match="boom"):

@@ -1,16 +1,57 @@
 import pytest
 
 from agent.cost import Cost
+from agent.messages import Message, TextPart
+from agent.spend import Spend
 from agent.turn import Turn
+from agent.usage import Usage
 from fakes import make_turn
 
 
 @pytest.mark.parametrize(
     "cost",
-    [Cost(input_usd=1.5e-06, output_usd=3e-06), Cost(input_usd=None, output_usd=None), Cost()],
+    [Cost(usd=4.5e-06), Cost(usd=None), Cost()],
     ids=["priced", "unknown", "zero"],
 )
 def test_a_turn_survives_a_json_round_trip_with_its_cost(cost: Cost) -> None:
     turn = make_turn(cost=cost)
+
+    assert Turn.model_validate_json(turn.model_dump_json()) == turn
+
+
+def two_model_turn() -> Turn:
+    return Turn(
+        requested_model_id="openai/gpt-4o-mini",
+        user_message=Message(role="user", parts=[TextPart(text="hi")]),
+        response_messages=[],
+        spend={
+            "openai/gpt-4o-mini": Spend(
+                usage=Usage(input_tokens=10, output_tokens=1), cost=Cost(usd=3.0)
+            ),
+            "openai/gpt-4o": Spend(
+                usage=Usage(input_tokens=20, output_tokens=2), cost=Cost(usd=30.0)
+            ),
+        },
+    )
+
+
+def test_a_turns_totals_and_answering_models_come_from_the_per_model_figures() -> None:
+    turn = two_model_turn()
+
+    assert turn.usage == Usage(input_tokens=30, output_tokens=3)
+    assert turn.cost == Cost(usd=33.0)
+    assert list(turn.spend) == ["openai/gpt-4o-mini", "openai/gpt-4o"]
+
+
+def test_a_turn_without_answers_has_zero_totals() -> None:
+    turn = make_turn().model_copy(update={"spend": {}})
+
+    assert turn.usage == Usage()
+    assert turn.cost == Cost()
+    assert list(turn.spend) == []
+
+
+def test_a_turn_survives_a_json_round_trip_with_several_models() -> None:
+    turn = two_model_turn()
 
     assert Turn.model_validate_json(turn.model_dump_json()) == turn

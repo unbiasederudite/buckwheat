@@ -8,15 +8,13 @@ from agent.strict import StrictModel
 
 
 class Cost(StrictModel):
-    """Estimated cost in US dollars.
+    """Cost in US dollars, as calculated by LiteLLM.
 
     Attributes:
-        input_usd: Cost of the input tokens; None when unknown.
-        output_usd: Cost of the output tokens; None when unknown.
+        usd: The amount; None when unknown.
     """
 
-    input_usd: float | None = Field(default=0.0, ge=0)
-    output_usd: float | None = Field(default=0.0, ge=0)
+    usd: float | None = Field(default=0.0, ge=0)
 
     def __add__(self, other: Self) -> Self:
         """Add two Costs together.
@@ -25,13 +23,8 @@ class Cost(StrictModel):
             other: The Cost to add.
 
         Returns:
-            A new Cost with the summed amounts; a side is unknown if either is.
+            A new Cost with the summed amount; unknown if either is.
         """
-        return type(self)(
-            input_usd=_add(self.input_usd, other.input_usd),
-            output_usd=_add(self.output_usd, other.output_usd),
-        )
-
-
-def _add(first: float | None, second: float | None) -> float | None:
-    return None if first is None or second is None else first + second
+        if self.usd is None or other.usd is None:
+            return type(self)(usd=None)
+        return type(self)(usd=self.usd + other.usd)

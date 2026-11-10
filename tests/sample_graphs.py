@@ -1,11 +1,13 @@
-"""LangGraph factories used by the tests; each is a `build_graph(llm)` function."""
+"""LangGraph factories used by the tests: `build_graph(llm)` or `build_graph(llm, tools)`."""
 
 from typing import Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import AIMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
 
 Graph = CompiledStateGraph[Any, Any, Any, Any]
 
@@ -33,6 +35,22 @@ def build_single_sync(llm: BaseChatModel) -> Graph:
     builder.add_node("call_model", call_model)
     builder.add_edge(START, "call_model")
     builder.add_edge("call_model", END)
+    return builder.compile()
+
+
+def build_parallel_sync(llm: BaseChatModel) -> Graph:
+    """Two plain functions that run side by side, each calling the chat model with invoke."""
+
+    def ask(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [llm.invoke(state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("first", ask)
+    builder.add_node("second", ask)
+    builder.add_edge(START, "first")
+    builder.add_edge(START, "second")
+    builder.add_edge("first", END)
+    builder.add_edge("second", END)
     return builder.compile()
 
 
@@ -157,3 +175,79 @@ def build_without_messages(llm: BaseChatModel) -> Graph:
     builder.add_edge(START, "answer")
     builder.add_edge("answer", END)
     return builder.compile()
+
+
+def build_with_tools(llm: BaseChatModel, tools: list[BaseTool]) -> Graph:
+    """The usual tool loop: the model answers or asks for tools, the tools run, and it goes on."""
+    model = llm.bind_tools(tools)
+
+    async def call_model(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await model.ainvoke(state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("call_model", call_model)
+    builder.add_node("tools", ToolNode(tools))
+    builder.add_edge(START, "call_model")
+    builder.add_conditional_edges("call_model", tools_condition)
+    builder.add_edge("tools", "call_model")
+    return builder.compile()
+
+
+def build_with_tools_after_an_option(
+    llm: BaseChatModel, verbose: bool = False, tools: list[BaseTool] | None = None
+) -> Graph:
+    """The tool loop, written with `tools` as the third parameter."""
+    return build_with_tools(llm, tools or [])
+
+
+def build_without_parameters() -> Graph:
+    """A factory that cannot take the chat model."""
+    return build_single(None)  # type: ignore[arg-type]
+
+
+def build_with_two_required_options(llm: BaseChatModel, first: int, second: int) -> Graph:
+    """A factory with parameters nobody fills in."""
+    return build_single(llm)
+
+
+@tool
+def script_only_tool(text: str) -> str:
+    """A tool the script defines itself; it is not in the configuration."""
+    return text
+
+
+def build_with_unconfigured_tool(llm: BaseChatModel) -> Graph:
+    """A graph whose model is bound to a tool that is not configured."""
+    model = llm.bind_tools([script_only_tool])
+
+    async def call_model(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await model.ainvoke(state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("call_model", call_model)
+    builder.add_edge(START, "call_model")
+    builder.add_edge("call_model", END)
+    return builder.compile()
+
+
+def build_reports_the_last_tool_status(llm: BaseChatModel) -> Graph:
+    """One node that answers with the status of the last message, which is a tool message."""
+
+    def report(state: MessagesState) -> dict[str, list[Any]]:
+        last = state["messages"][-1]
+        assert isinstance(last, ToolMessage)
+        return {"messages": [AIMessage(content=last.status)]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("report", report)
+    builder.add_edge(START, "report")
+    builder.add_edge("report", END)
+    return builder.compile()
+
+
+def build_with_an_option(llm: BaseChatModel, verbose: bool = False) -> Graph:
+    """A graph builder whose second parameter is an option, not the tools."""
+    if verbose is not False:
+        msg = "verbose must keep its default"
+        raise TypeError(msg)
+    return build_single(llm)

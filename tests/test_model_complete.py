@@ -1,16 +1,21 @@
 import contextlib
+from types import SimpleNamespace
 
 import litellm
 import pytest
 from litellm.types.utils import PromptTokensDetailsWrapper
 from litellm.types.utils import Usage as LiteLLMUsage
 
-from agent.exceptions import AgentFailedError
+from agent.cost import Cost
+from agent.exceptions import ModelFailedError
+from agent.ledger import SpendLedger
 from agent.libraries import apply_library_settings
-from agent.messages import Message, TextPart
-from agent.model import Completion, Model
+from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from agent.model import Model
+from agent.spend import Spend
+from agent.tools.base import Tool
 from agent.usage import Usage
-from fakes import fake_litellm, litellm_reply
+from fakes import costs, fake_litellm, litellm_reply, litellm_tool_call, usages
 
 
 def user_message(text: str) -> Message:
@@ -23,21 +28,42 @@ def method(request: pytest.FixtureRequest) -> str:
     return str(request.param)
 
 
-async def complete(model: Model, method: str, history: list[Message]) -> Completion:
+async def complete(
+    model: Model,
+    method: str,
+    history: list[Message],
+    tools: dict[str, Tool] | None = None,
+    spend_ledger: SpendLedger | None = None,
+) -> Message:
+    spend_ledger = SpendLedger() if spend_ledger is None else spend_ledger
     if method == "complete":
-        return model.complete("Be brief.", history)
-    return await model.acomplete("Be brief.", history)
+        return model.complete("Be brief.", history, tools, spend_ledger=spend_ledger)
+    return await model.acomplete("Be brief.", history, tools, spend_ledger=spend_ledger)
 
 
-async def test_the_reply_and_usage_come_from_the_litellm_completion(method: str) -> None:
+async def spend_of(model: Model, method: str, history: list[Message]) -> dict[str, Spend]:
+    """What one call of the Model recorded in its ledger, by answering model id."""
+    spend_ledger = SpendLedger()
+    await complete(model, method, history, spend_ledger=spend_ledger)
+    return spend_ledger.spend
+
+
+def add_tools() -> dict[str, Tool]:
+    return {"add": Tool.build_plugin({"type": "python", "path": "tool_samples:add"})}
+
+
+async def test_the_reply_usage_and_cost_come_from_the_litellm_completion(method: str) -> None:
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "Hello there"})
 
-    completion = await complete(model, method, [user_message("hi")])
+    spend_ledger = SpendLedger()
 
-    assert completion == Completion(
-        message=Message(role="assistant", parts=[TextPart(text="Hello there")]),
-        usage=Usage(input_tokens=10, output_tokens=20),
-    )
+    reply = await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+
+    assert reply == Message(role="assistant", parts=[TextPart(text="Hello there")])
+    [(answered_model_id, spend)] = spend_ledger.spend.items()
+    assert answered_model_id == "gpt-4o"
+    assert spend.usage == Usage(input_tokens=10, output_tokens=20)
+    assert spend.cost.usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
 
 
 async def test_request_carries_instructions_then_history_and_the_models_litellm_params(
@@ -51,7 +77,9 @@ async def test_request_carries_instructions_then_history_and_the_models_litellm_
         user_message("again"),
     ]
 
-    completion = await complete(model, method, history)
+    spend_ledger = SpendLedger()
+
+    await complete(model, method, history, spend_ledger=spend_ledger)
 
     assert calls == [
         {
@@ -65,19 +93,19 @@ async def test_request_carries_instructions_then_history_and_the_models_litellm_
             ],
         }
     ]
-    assert completion.usage == Usage(input_tokens=7, output_tokens=3)
+    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
 
 
 async def test_a_failing_call_does_not_print_litellms_help_banner_when_configured_off(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     monkeypatch.setattr(litellm, "suppress_debug_info", False)
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
     apply_library_settings({"litellm": {"suppress_debug_info": True}})
     unreachable_model = Model(
         litellm_model_id="openai/gpt-4o",
         litellm_params={
             "api_base": "http://127.0.0.1:9",
-            "api_key": "x",
             "num_retries": 0,
             "timeout": 3,
         },
@@ -90,46 +118,336 @@ async def test_a_failing_call_does_not_print_litellms_help_banner_when_configure
     assert "Give Feedback" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("content", [None, ""], ids=["null", "empty_string"])
+async def test_a_reply_without_text_fails_but_keeps_the_tokens_it_cost(
+    monkeypatch: pytest.MonkeyPatch, method: str, content: str | None
+) -> None:
+    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, litellm_reply(content))
+    model = Model(litellm_model_id="openai/gpt-4o")
+
+    with pytest.raises(ModelFailedError, match="Cannot read reply: no text"):
+        await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+
+    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+
+
+async def test_the_request_describes_the_tools_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    tools = add_tools()
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, [user_message("hi")], tools)
+
+    assert calls[0]["_skip_mcp_handler"] is True
+    assert calls[0]["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "add",
+                "description": tools["add"].description,
+                "parameters": tools["add"].input_schema,
+            },
+        }
+    ]
+
+
+async def test_tool_calls_and_results_in_the_history_are_sent_in_litellm_format(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    history = [
+        user_message("add"),
+        Message(
+            role="assistant",
+            parts=[
+                TextPart(text="Adding."),
+                ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 2, "b": 3}),
+            ],
+        ),
+        Message(role="tool", parts=[ToolResultPart(tool_call_id="c1", text="5")]),
+    ]
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, history)
+
+    assert calls[0]["messages"][2:] == [
+        {
+            "role": "assistant",
+            "content": "Adding.",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "add", "arguments": '{"a":2,"b":3}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "5"},
+    ]
+
+
+async def test_a_request_without_tools_does_not_mention_tools_or_litellms_mcp_handler(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, [user_message("hi")])
+
+    assert "tools" not in calls[0]
+    assert "_skip_mcp_handler" not in calls[0]
+
+
+async def test_a_reply_with_tool_calls_becomes_tool_call_parts(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    tool_calls = [litellm_tool_call("c1", "add", '{"a": 2, "b": 3}')]
+    fake_litellm(monkeypatch, litellm_reply("Adding.", tool_calls=tool_calls))
+
+    reply = await complete(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert reply.parts == [
+        TextPart(text="Adding."),
+        ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 2, "b": 3}),
+    ]
+
+
+async def test_a_reply_with_only_tool_calls_is_a_reply(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    tool_calls = [litellm_tool_call("c1", "add", "{}")]
+    fake_litellm(monkeypatch, litellm_reply(None, tool_calls=tool_calls))
+
+    reply = await complete(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert reply.parts == [ToolCallPart(tool_call_id="c1", tool_name="add", arguments={})]
+
+
+@pytest.mark.parametrize("arguments", ["not json", "[1, 2]"], ids=["invalid_json", "not_an_object"])
+async def test_tool_call_arguments_that_are_not_a_json_object_fail_but_keep_the_tokens(
+    monkeypatch: pytest.MonkeyPatch, method: str, arguments: str
+) -> None:
+    spend_ledger = SpendLedger()
+    tool_calls = [litellm_tool_call("c1", "add", arguments)]
+    fake_litellm(monkeypatch, litellm_reply(None, tool_calls=tool_calls))
+
+    with pytest.raises(ModelFailedError, match="Cannot read reply: arguments of tool 'add'"):
+        await complete(
+            Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
+        )
+
+    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+
+
 @pytest.mark.parametrize(
-    ("details", "cache_read", "cache_write"),
+    ("answered_model", "expected"),
     [
-        (PromptTokensDetailsWrapper(cached_tokens=40), 40, 0),
-        (PromptTokensDetailsWrapper(), 0, 0),
-        (PromptTokensDetailsWrapper(cached_tokens=10, cache_creation_tokens=30), 10, 30),
-        (None, 0, 0),
+        ("gpt-4o-mini-2024-07-18", "gpt-4o-mini-2024-07-18"),
+        ("openai/gpt-4o-2024-08-06", "gpt-4o-2024-08-06"),
+        ("fireworks_ai/accounts/fireworks/models/llama-v3", "llama-v3"),
+        ("azure_ai/gpt-4o", "gpt-4o"),
+        ("azure_ai/azure_ai/gpt-4o", "gpt-4o"),
+        ("anthropic.claude-3-haiku-20240307-v1:0", "anthropic.claude-3-haiku-20240307-v1:0"),
+        ("ft:gpt-4o-2024-08-06:org::abc", "ft:gpt-4o-2024-08-06:org::abc"),
+        ("models/", "models/"),
+        (None, "gpt-4o"),
+        ("", "gpt-4o"),
     ],
-    ids=["cache_read", "no_counts", "cache_read_and_write", "no_details"],
+    ids=[
+        "plain_name",
+        "provider_prefix_is_dropped",
+        "several_segments_keep_the_last",
+        "azure_router_prefix",
+        "doubled_prefix",
+        "dotted_bedrock_name",
+        "fine_tuned_name",
+        "nothing_after_the_slash_keeps_the_whole_name",
+        "no_model_named_falls_back_to_the_requested_name",
+        "empty_model_falls_back_to_the_requested_name",
+    ],
 )
-async def test_cache_input_tokens_come_from_the_prompt_token_details(
-    monkeypatch: pytest.MonkeyPatch,
-    method: str,
-    details: PromptTokensDetailsWrapper | None,
-    cache_read: int,
-    cache_write: int,
+async def test_the_ledger_names_the_model_that_answered_without_any_provider_prefix(
+    monkeypatch: pytest.MonkeyPatch, method: str, answered_model: str | None, expected: str
+) -> None:
+    fake_litellm(monkeypatch, litellm_reply(answered_model=answered_model))
+
+    spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert list(spend) == [expected]
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        PromptTokensDetailsWrapper(cached_tokens=40),
+        PromptTokensDetailsWrapper(cached_tokens=90, cache_creation_tokens=60),
+        None,
+    ],
+    ids=["cache_read", "counts_that_do_not_fit_the_input", "no_details"],
+)
+async def test_cache_details_in_the_usage_do_not_matter_only_input_and_output_are_read(
+    monkeypatch: pytest.MonkeyPatch, method: str, details: PromptTokensDetailsWrapper | None
 ) -> None:
     usage = LiteLLMUsage(
         prompt_tokens=100, completion_tokens=20, total_tokens=120, prompt_tokens_details=details
     )
-    fake_litellm(monkeypatch, litellm_reply(usage=usage))
+    fake_litellm(monkeypatch, litellm_reply("fine", usage=usage))
+
     model = Model(litellm_model_id="openai/gpt-4o")
 
-    completion = await complete(model, method, [user_message("hi")])
+    spend = await spend_of(model, method, [])
 
-    assert completion.usage == Usage(
-        input_tokens=100,
-        output_tokens=20,
-        cache_read_input_tokens=cache_read,
-        cache_write_input_tokens=cache_write,
-    )
+    assert usages(spend) == {"gpt-4o": Usage(input_tokens=100, output_tokens=20)}
 
 
-async def test_a_reply_without_text_fails_but_keeps_the_tokens_it_cost(
+def reply_with_empty_choices() -> SimpleNamespace:
+    reply = litellm_reply("x")
+    reply.choices = []
+    return reply
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_type"),
+    [
+        (litellm_reply(None, tool_calls=[litellm_tool_call("c1", "add", None)]), "TypeError"),
+        (litellm_reply(None, tool_calls=[litellm_tool_call("c1", None, "{}")]), "ValidationError"),
+        (litellm_reply(None, tool_calls=[litellm_tool_call(None, "add", "{}")]), "ValidationError"),
+        (reply_with_empty_choices(), "IndexError"),
+        (litellm_reply(["not text"]), "ValidationError"),
+    ],
+    ids=["arguments_none", "name_none", "id_none", "no_choices", "content_not_text"],
+)
+async def test_a_reply_that_cannot_be_read_fails_naming_the_error_type_but_keeps_the_tokens(
+    monkeypatch: pytest.MonkeyPatch, method: str, reply: SimpleNamespace, error_type: str
+) -> None:
+    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, reply)
+
+    with pytest.raises(ModelFailedError) as e:
+        await complete(
+            Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
+        )
+
+    assert str(e.value) == f"Cannot read reply: {error_type}"
+    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+
+
+async def test_a_reply_without_readable_token_counts_fails_with_no_tokens_to_keep(
     monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply(None))
-    model = Model(litellm_model_id="openai/gpt-4o")
+    spend_ledger = SpendLedger()
+    usage = SimpleNamespace(prompt_tokens=None, completion_tokens=3, prompt_tokens_details=None)
+    fake_litellm(monkeypatch, litellm_reply("x", usage=usage))
 
-    with pytest.raises(AgentFailedError, match="Cannot read reply: no text") as raised:
-        await complete(model, method, [user_message("hi")])
+    with pytest.raises(ModelFailedError, match="Cannot read reply: ValidationError"):
+        await complete(
+            Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
+        )
 
-    assert raised.value.usage == Usage(input_tokens=7, output_tokens=3)
+    assert usages(spend_ledger.spend) == {}
+
+
+async def test_the_ledger_records_the_cost_litellm_calculated(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    fake_litellm(monkeypatch, litellm_reply(response_cost=0.0003))
+
+    spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert costs(spend) == {"gpt-4o": Cost(usd=0.0003)}
+
+
+@pytest.mark.parametrize("response_cost", [0, 0.0], ids=["int", "float"])
+async def test_a_cost_of_zero_is_a_known_cost_not_an_unknown_one(
+    monkeypatch: pytest.MonkeyPatch, method: str, response_cost: float
+) -> None:
+    fake_litellm(monkeypatch, litellm_reply(response_cost=response_cost))
+
+    spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert costs(spend) == {"gpt-4o": Cost(usd=0.0)}
+
+
+@pytest.mark.parametrize("response_cost", [None, -1.0, float("nan"), "free", True], ids=str)
+async def test_a_cost_litellm_could_not_calculate_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, method: str, response_cost: object
+) -> None:
+    reply = litellm_reply()
+    reply.hidden_params["response_cost"] = response_cost
+    fake_litellm(monkeypatch, reply)
+
+    spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
+
+    assert costs(spend) == {"gpt-4o": Cost(usd=None)}
+
+
+async def test_a_failed_reply_keeps_the_cost_of_the_tokens_it_cost(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, litellm_reply(None, response_cost=0.0003))
+
+    with pytest.raises(ModelFailedError, match="Cannot read reply: no text"):
+        await complete(
+            Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
+        )
+
+    assert costs(spend_ledger.spend) == {"gpt-4o": Cost(usd=0.0003)}
+
+
+async def test_litellm_prices_a_call_from_its_price_table_and_a_model_it_does_not_know_is_unknown(
+    method: str,
+) -> None:
+    known = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "hi"})
+    unknown = Model(
+        litellm_model_id="openai/not-in-the-table", litellm_params={"mock_response": "hi"}
+    )
+
+    known_spend = await spend_of(known, method, [])
+    unknown_spend = await spend_of(unknown, method, [])
+
+    assert known_spend["gpt-4o"].cost.usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
+    assert unknown_spend["not-in-the-table"].cost == Cost(usd=None)
+
+
+async def test_custom_prices_in_the_litellm_params_price_the_call(method: str) -> None:
+    # LiteLLM keeps the prices of a call for the rest of the process, so this id is used only here.
+    params = {"mock_response": "hi", "input_cost_per_token": 1e-6, "output_cost_per_token": 3e-6}
+    model = Model(litellm_model_id="openai/my-local-llama", litellm_params=params)
+
+    spend = await spend_of(model, method, [])
+
+    assert spend["my-local-llama"].cost.usd == pytest.approx(10 * 1e-6 + 20 * 3e-6)
+
+
+async def test_a_reply_without_usage_fails_naming_the_error_type_with_no_tokens_to_keep(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    spend_ledger = SpendLedger()
+    reply = litellm_reply()
+    reply.usage = None
+    fake_litellm(monkeypatch, reply)
+
+    with pytest.raises(ModelFailedError, match="Cannot read reply: AttributeError"):
+        await complete(
+            Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
+        )
+
+    assert spend_ledger.spend == {}
+
+
+async def test_the_request_keeps_its_own_model_and_messages_whatever_the_params_say(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    stray = {"model": "other/model", "messages": [{"role": "user", "content": "hijack"}]}
+    model = Model(litellm_model_id="openai/gpt-4o", litellm_params={**stray, "temperature": 0.2})
+
+    await complete(model, method, [user_message("hi")])
+
+    assert calls[0]["model"] == "openai/gpt-4o"
+    assert calls[0]["messages"] == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "hi"},
+    ]
+    assert calls[0]["temperature"] == 0.2

@@ -3,9 +3,12 @@
 import ipaddress
 import os
 import socket
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+
+from scripted_provider import Reply, ScriptedProvider
 
 # Must be set before litellm is imported: otherwise importing it downloads a price table.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -45,3 +48,19 @@ def _no_internet_unless_live(
 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(socket.socket, "connect", connect)
+
+
+@pytest.fixture
+def scripted(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., ScriptedProvider]]:
+    """Start a local provider that plays the given replies; stopped when the test ends."""
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
+    started: list[ScriptedProvider] = []
+
+    def start(*replies: Reply) -> ScriptedProvider:
+        provider = ScriptedProvider(list(replies)).start()
+        started.append(provider)
+        return provider
+
+    yield start
+    for provider in started:
+        provider.close()

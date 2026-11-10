@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,9 @@ from agent.bootstrap import build_session_manager
 from agent.config import load_config
 from agent.exceptions import TurnFailedError
 from agent.manager import SessionManager
+from agent.messages import ToolResultPart
 from agent.model import Model
+from agent.tools.base import Tool
 from fakes import make_manager
 
 pytestmark = [
@@ -50,13 +53,13 @@ async def test_a_real_turn_returns_a_response_message_and_counts_tokens(
 
     turn = await session.send_turn("Reply with the single word: pong.")
 
-    assert turn.response_messages[0].parts[0].text.strip()
+    assert turn.response_messages[0].text.strip()
+    assert turn.requested_model_id == LIVE_MODEL_ID
+    assert [i.startswith(LIVE_MODEL_ID.split("/")[-1]) for i in turn.spend] == [True]
     assert turn.usage.input_tokens > 0
     assert turn.usage.output_tokens > 0
-    assert turn.cost.input_usd is not None
-    assert turn.cost.input_usd > 0
-    assert turn.cost.output_usd is not None
-    assert turn.cost.output_usd > 0
+    assert turn.cost.usd is not None
+    assert turn.cost.usd > 0
 
 
 async def test_later_turns_see_earlier_ones(manager: SessionManager) -> None:
@@ -65,7 +68,7 @@ async def test_later_turns_see_earlier_ones(manager: SessionManager) -> None:
 
     turn = await session.send_turn("What is my name?")
 
-    assert "ada" in turn.response_messages[0].parts[0].text.lower()
+    assert "ada" in turn.response_messages[0].text.lower()
 
 
 async def test_an_unknown_model_fails_the_turn_without_touching_history(
@@ -94,6 +97,32 @@ async def test_a_session_manager_built_from_a_config_file_runs_a_real_turn(tmp_p
 
     turn = await session.send_turn("Reply with the single word: pong.")
 
-    assert turn.response_messages[0].parts[0].text.strip()
+    assert turn.response_messages[0].text.strip()
     assert turn.usage.input_tokens > 0
     assert await session.history() == [turn.user_message, *turn.response_messages]
+
+
+async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:
+    agent = LangGraphAgent(
+        instructions="Answer briefly. Always use the current_time tool for the time.",
+        model_name="live",
+        entrypoint="examples.simple_agent:build_graph",
+        tool_names=["current_time"],
+    )
+    models = {"live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)}
+    path = "examples.tools:current_time"
+    tools = {"current_time": Tool.build_plugin({"type": "python", "path": path})}
+    session = await make_manager(agent, models=models, tools=tools).create_session("helper")
+
+    turn = await session.send_turn("What time is it in UTC right now?")
+
+    assert [message.role for message in turn.response_messages] == [
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    result = turn.response_messages[1].parts[0]
+    assert isinstance(result, ToolResultPart)
+    assert not result.is_error
+    assert datetime.fromisoformat(result.text).utcoffset() is not None
+    assert turn.response_messages[2].text.strip()

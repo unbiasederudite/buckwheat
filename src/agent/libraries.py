@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from importlib import import_module
 from typing import Any
 
-from agent.exceptions import ConfigError
+from agent.exceptions import ConfigError, describe_error
 
 
 def apply_library_settings(library_settings: Mapping[str, Mapping[str, Any]]) -> None:
@@ -14,14 +14,14 @@ def apply_library_settings(library_settings: Mapping[str, Mapping[str, Any]]) ->
         library_settings: Setting values by setting name, by module name.
 
     Raises:
-        ConfigError: If a library cannot be imported, has no such setting, or gets a value of the
+        ConfigError: If a library cannot be loaded, has no such setting, or gets a value of the
             wrong kind.
     """
     for module_name, module_settings in library_settings.items():
         try:
             module = import_module(module_name)
-        except ImportError as error:
-            msg = f"Cannot load library {module_name!r}: {error}"
+        except Exception as error:
+            msg = f"Cannot load library {module_name!r}: {describe_error(error)}"
             raise ConfigError(msg) from error
         for setting_name, value in module_settings.items():
             if not hasattr(module, setting_name):

@@ -25,4 +25,4 @@ def build_session_manager(config: Config) -> SessionManager:
         except ConfigError as error:
             msg = f"Cannot set up {location}: {error}"
             raise ConfigError(msg) from error
-    return SessionManager(dict(config.agents), dict(config.models), config.memory)
+    return SessionManager(config.agents, config.models, config.tools, config.memory)

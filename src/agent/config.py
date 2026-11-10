@@ -11,8 +11,10 @@ from agent.memory.base import Memory
 from agent.model import Model
 from agent.plugin import Plugin
 from agent.strict import StrictModel
+from agent.tools.base import Tool
 
 MemoryEntry = Annotated[Memory, BeforeValidator(Memory.build_plugin), SerializeAsAny()]
+ToolEntry = Annotated[Tool, BeforeValidator(Tool.build_plugin), SerializeAsAny()]
 AgentEntry = Annotated[Agent, BeforeValidator(Agent.build_plugin), SerializeAsAny()]
 
 
@@ -22,31 +24,38 @@ class Config(StrictModel):
     Attributes:
         memory: The Memory backend.
         models: The Models, by name.
+        tools: The Tools, by name.
         agents: The Agents, by name.
         library_settings: Module-level settings of third-party libraries, by module name.
     """
 
     memory: MemoryEntry = Field(default_factory=lambda: Memory.build_plugin({"type": "in_memory"}))
     models: dict[str, Model]
+    tools: dict[str, ToolEntry] = Field(default_factory=dict)
     agents: dict[str, AgentEntry]
     library_settings: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def _agents_use_known_models(self) -> Self:
+    def _agents_use_known_models_and_tools(self) -> Self:
         for agent_name, agent in self.agents.items():
             if agent.model_name not in self.models:
                 msg = f"Agent {agent_name!r} names unknown model {agent.model_name!r}"
                 raise ValueError(msg)
+            for tool_name in agent.tool_names:
+                if tool_name not in self.tools:
+                    msg = f"Agent {agent_name!r} names unknown tool {tool_name!r}"
+                    raise ValueError(msg)
         return self
 
     def plugins(self) -> dict[str, Plugin]:
         """List the plugins of the configuration.
 
         Returns:
-            The Memory and the Agents, by config location.
+            The Memory, the Tools and the Agents, by config location.
         """
         agents = {f"agents.{agent_name}": agent for agent_name, agent in self.agents.items()}
-        return {"memory": self.memory, **agents}
+        tools = {f"tools.{tool_name}": tool for tool_name, tool in self.tools.items()}
+        return {"memory": self.memory, **tools, **agents}
 
 
 def load_config(path: Path | str) -> Config:
