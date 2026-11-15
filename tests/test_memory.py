@@ -123,3 +123,97 @@ async def test_claiming_an_unknown_session_raises(memory: Memory) -> None:
     with pytest.raises(SessionNotFoundError, match="missing"):
         async with memory.turn_slot("missing"):
             pass
+
+
+async def test_replacing_the_turns_replaces_all_of_them_in_order(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+    await memory.add_turn(session_id, make_turn("one"))
+    await memory.add_turn(session_id, make_turn("two"))
+
+    await memory.replace_turns(session_id, [make_turn("summary"), make_turn("two")])
+
+    assert await memory.list_turns(session_id) == [make_turn("summary"), make_turn("two")]
+
+
+async def test_replacing_the_turns_with_none_empties_the_session(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+    await memory.add_turn(session_id, make_turn("one"))
+
+    await memory.replace_turns(session_id, [])
+
+    assert await memory.list_turns(session_id) == []
+
+
+async def test_turns_added_after_a_replacement_follow_it(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+    await memory.replace_turns(session_id, [make_turn("summary")])
+
+    await memory.add_turn(session_id, make_turn("next"))
+
+    assert await memory.list_turns(session_id) == [make_turn("summary"), make_turn("next")]
+
+
+async def test_replacing_the_turns_of_one_session_leaves_the_others(memory: Memory) -> None:
+    first_session_id = await memory.create_session("helper")
+    second_session_id = await memory.create_session("helper")
+    await memory.add_turn(second_session_id, make_turn("keep"))
+
+    await memory.replace_turns(first_session_id, [make_turn("new")])
+
+    assert await memory.list_turns(second_session_id) == [make_turn("keep")]
+
+
+async def test_replacing_the_turns_of_an_unknown_session_raises(memory: Memory) -> None:
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        await memory.replace_turns("missing", [make_turn("new")])
+
+
+async def test_the_context_size_is_unknown_until_it_is_set(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    assert await memory.get_context_tokens(session_id) is None
+
+
+async def test_a_new_context_size_takes_the_place_of_the_earlier_one(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+
+    await memory.set_context_tokens(session_id, 100)
+    await memory.set_context_tokens(session_id, 250)
+
+    assert await memory.get_context_tokens(session_id) == 250
+
+
+async def test_adding_a_turn_keeps_the_context_size(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+    await memory.set_context_tokens(session_id, 100)
+
+    await memory.add_turn(session_id, make_turn("one"))
+
+    assert await memory.get_context_tokens(session_id) == 100
+
+
+async def test_replacing_the_turns_makes_the_context_size_unknown(memory: Memory) -> None:
+    session_id = await memory.create_session("helper")
+    await memory.set_context_tokens(session_id, 100)
+
+    await memory.replace_turns(session_id, [make_turn("summary")])
+
+    assert await memory.get_context_tokens(session_id) is None
+
+
+async def test_sessions_keep_separate_context_sizes(memory: Memory) -> None:
+    first_session_id = await memory.create_session("helper")
+    second_session_id = await memory.create_session("helper")
+
+    await memory.set_context_tokens(first_session_id, 100)
+
+    assert await memory.get_context_tokens(second_session_id) is None
+
+
+async def test_reading_or_setting_the_context_size_of_an_unknown_session_raises(
+    memory: Memory,
+) -> None:
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        await memory.get_context_tokens("missing")
+    with pytest.raises(SessionNotFoundError, match="missing"):
+        await memory.set_context_tokens("missing", 1)

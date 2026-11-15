@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from types import TracebackType
@@ -49,7 +50,11 @@ def text_reply(
 
 
 def tool_reply(
-    *calls: tuple[str, str, str], text: str | None = None, delay: float = 0.0, **fields: Any
+    *calls: tuple[str, str, str],
+    text: str | None = None,
+    delay: float = 0.0,
+    finish: str = "tool_calls",
+    **fields: Any,
 ) -> Reply:
     """A reply that asks for tools; each call is (id, name, arguments as JSON text)."""
     tool_calls = [
@@ -57,7 +62,7 @@ def tool_reply(
         for call_id, name, arguments in calls
     ]
     message = {"role": "assistant", "content": text, "tool_calls": tool_calls}
-    return Reply(body=_completion(message, "tool_calls", **fields), delay=delay)
+    return Reply(body=_completion(message, finish, **fields), delay=delay)
 
 
 def error_reply(status: int, message: str = "scripted failure") -> Reply:
@@ -72,6 +77,8 @@ class ScriptedProvider:
     """Plays the replies in order, one per request, and records the request bodies."""
 
     replies: list[Reply]
+    # When given, it decides each reply from the request instead of the list.
+    responder: Callable[[dict[str, Any]], Reply] | None = None
     requests: list[dict[str, Any]] = field(default_factory=list)
     unscripted_requests: int = 0
     url: str = ""
@@ -87,7 +94,9 @@ class ScriptedProvider:
                 request = json.loads(self.rfile.read(length) or b"{}")
                 with provider._lock:
                     provider.requests.append(request)
-                    if provider.replies:
+                    if provider.responder is not None:
+                        reply = provider.responder(request)
+                    elif provider.replies:
                         reply = provider.replies.pop(0)
                     else:
                         provider.unscripted_requests += 1

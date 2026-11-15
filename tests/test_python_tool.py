@@ -155,3 +155,28 @@ def test_check_setup_rejects_a_function_that_cannot_be_a_tool(path: str, problem
 )
 def test_check_setup_accepts_a_function_with_type_hints(path: str) -> None:
     Tool.build_plugin({"type": "python", "path": path}).check_setup()
+
+
+def timed_tool(name: str, timeout: float | None) -> Tool:
+    return Tool.build_plugin({"type": "python", "path": f"tool_samples:{name}", "timeout": timeout})
+
+
+async def test_a_call_within_the_timeout_returns_its_result() -> None:
+    assert await timed_tool("sleep_async", 1).call({"seconds": 0.01}) == "slept"
+
+
+@pytest.mark.parametrize("name", ["sleep_async", "sleep_sync"])
+async def test_a_call_over_the_timeout_fails_with_a_tool_error(name: str) -> None:
+    tool = timed_tool(name, 0.05)
+
+    with pytest.raises(ToolFailedError, match=r"Cannot run tool: timed out after 0\.05 seconds"):
+        await tool.call({"seconds": 0.3})
+
+
+async def test_a_tool_without_a_timeout_may_take_as_long_as_it_needs() -> None:
+    assert await timed_tool("sleep_async", None).call({"seconds": 0.1}) == "slept"
+
+
+def test_a_timeout_of_zero_is_rejected() -> None:
+    with pytest.raises(ValueError, match="greater than 0"):
+        timed_tool("add", 0)

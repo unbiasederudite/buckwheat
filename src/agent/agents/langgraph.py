@@ -212,7 +212,7 @@ class LangGraphAgent(Agent):
             msg = "Cannot run graph: its output has no 'messages' list"
             raise AgentFailedError(msg)
         added = _added(state, input_ids)
-        if not any(isinstance(m, AIMessage) for m in added):
+        if not any(isinstance(message, AIMessage) for message in added):
             msg = "Cannot run graph: it added no AI message"
             raise AgentFailedError(msg)
         return _kept(added)
@@ -235,20 +235,22 @@ def _to_result(message: Message) -> ChatResult:
 
 def _added(state: dict[str, Any], input_ids: set[str | None]) -> list[AIMessage | ToolMessage]:
     return [
-        m
-        for m in state["messages"]
-        if m.id not in input_ids and isinstance(m, AIMessage | ToolMessage)
+        message
+        for message in state["messages"]
+        if message.id not in input_ids and isinstance(message, AIMessage | ToolMessage)
     ]
 
 
 def _kept(added: list[AIMessage | ToolMessage]) -> list[Message]:
-    last_ai = next((m for m in reversed(added) if isinstance(m, AIMessage)), None)
+    last_ai = next((message for message in reversed(added) if isinstance(message, AIMessage)), None)
     kept = [
-        m
-        for m in added
-        if m is last_ai or isinstance(m, ToolMessage) or (isinstance(m, AIMessage) and m.tool_calls)
+        message
+        for message in added
+        if message is last_ai
+        or isinstance(message, ToolMessage)
+        or (isinstance(message, AIMessage) and message.tool_calls)
     ]
-    return [_from_langchain(m) for m in kept]
+    return [_from_langchain(message) for message in kept]
 
 
 def _to_langchain_tool(name: str, tool: Tool) -> StructuredTool:

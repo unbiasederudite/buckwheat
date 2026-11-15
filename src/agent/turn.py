@@ -37,3 +37,20 @@ class Turn(StrictModel):
     def cost(self) -> Cost:
         """The cost of all the models, summed."""
         return sum((spend.cost for spend in self.spend.values()), Cost())
+
+
+def completed_messages(turns: list[Turn]) -> list[Message]:
+    """Collect the Messages of the Turns that did not fail.
+
+    Args:
+        turns: The Turns, oldest first.
+
+    Returns:
+        Their user and response Messages, in order.
+    """
+    return [
+        message
+        for turn in turns
+        if turn.error_message is None
+        for message in (turn.user_message, *turn.response_messages)
+    ]

@@ -6,7 +6,7 @@ class ConfigError(Exception):
 
 
 class NotAllowedError(Exception):
-    """A request named an Agent, a Model or a Tool that is not available."""
+    """A request is not allowed: an unknown Agent, Model or Tool, or a bad message."""
 
 
 class SessionNotFoundError(Exception):
@@ -38,7 +38,11 @@ class AgentFailedError(Exception):
 
 
 class ModelFailedError(Exception):
-    """A Model's reply could not be used."""
+    """A model call was refused, or its reply could not be used."""
+
+
+class CompactionFailedError(Exception):
+    """A Compaction failed to decide or to replace the Turns."""
 
 
 class ToolFailedError(Exception):

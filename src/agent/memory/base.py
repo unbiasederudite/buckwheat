@@ -85,6 +85,45 @@ class Memory(Plugin):
         """
 
     @abstractmethod
+    async def replace_turns(self, session_id: str, turns: list[Turn]) -> None:
+        """Replace all of a Session's Turns at once, and forget the size of its context.
+
+        Args:
+            session_id: The Session to change.
+            turns: The Turns the Session keeps, oldest first.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+        """
+
+    @abstractmethod
+    async def set_context_tokens(self, session_id: str, context_tokens: int) -> None:
+        """Store how many tokens the Session's context had after its last completed Turn.
+
+        Args:
+            session_id: The Session to set it for.
+            context_tokens: The tokens in and out of that Turn's last model call.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+        """
+
+    @abstractmethod
+    async def get_context_tokens(self, session_id: str) -> int | None:
+        """Read how many tokens the Session's context had after its last completed Turn.
+
+        Args:
+            session_id: The Session to read.
+
+        Returns:
+            The tokens, or None if unknown: no Turn has completed since the Session was created
+            or its Turns were replaced.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+        """
+
+    @abstractmethod
     def turn_slot(self, session_id: str) -> AbstractAsyncContextManager[None]:
         """Claim a Session for one Turn.
 

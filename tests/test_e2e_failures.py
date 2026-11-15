@@ -81,23 +81,31 @@ async def test_litellm_retries_a_failing_call_by_itself_and_only_the_good_attemp
 @pytest.mark.parametrize(
     ("reply", "problem"),
     [
-        (text_reply(None, finish="length"), "no text"),
-        (text_reply("", finish="length"), "no text"),
-        (
-            tool_reply(("c1", "add", '{"a": 2,'), finish="length"),
-            "arguments of tool 'add' are not a JSON object",
-        ),
+        (text_reply(None), "no text"),
+        (text_reply(""), "no text"),
+        (tool_reply(("c1", "add", '{"a": 2,')), "arguments of tool 'add' are not a JSON object"),
         (tool_reply(("c1", "add", "")), "arguments of tool 'add' are not a JSON object"),
         (tool_reply(("c1", "add", "[1, 2]")), "arguments of tool 'add' are not a JSON object"),
         (Reply(body={"id": "x", "object": "chat.completion", "choices": []}), "IndexError"),
+        (text_reply(None, finish="length"), "cut off by the token limit"),
+        (text_reply("half an answ", finish="length"), "cut off by the token limit"),
+        (
+            tool_reply(("c1", "add", '{"a": 2,'), finish="length"),
+            "cut off by the token limit",
+        ),
+        (text_reply("sorry", finish="content_filter"), "withheld by the provider"),
     ],
     ids=[
         "null_content",
         "empty_content",
-        "cut_off_arguments",
+        "unreadable_arguments",
         "empty_arguments",
         "list_arguments",
         "no_choices",
+        "cut_off_without_text",
+        "cut_off_text",
+        "cut_off_tool_call",
+        "withheld",
     ],
 )
 async def test_an_unusable_reply_fails_the_turn_keeps_the_history_clean_and_keeps_what_it_cost(

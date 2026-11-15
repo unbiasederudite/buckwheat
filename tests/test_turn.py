@@ -3,7 +3,7 @@ import pytest
 from agent.cost import Cost
 from agent.messages import Message, TextPart
 from agent.spend import Spend
-from agent.turn import Turn
+from agent.turn import Turn, completed_messages
 from agent.usage import Usage
 from fakes import make_turn
 
@@ -55,3 +55,21 @@ def test_a_turn_survives_a_json_round_trip_with_several_models() -> None:
     turn = two_model_turn()
 
     assert Turn.model_validate_json(turn.model_dump_json()) == turn
+
+
+def test_the_completed_messages_skip_failed_turns_and_keep_the_order() -> None:
+    first = make_turn("first")
+    broken = make_turn("broken").model_copy(
+        update={"error_message": "Boom", "response_messages": []}
+    )
+    last = make_turn("last")
+
+    messages = completed_messages([first, broken, last])
+
+    assert [m.text for m in messages] == [
+        "first",
+        *[m.text for m in first.response_messages],
+        "last",
+        *[m.text for m in last.response_messages],
+    ]
+    assert completed_messages([]) == []

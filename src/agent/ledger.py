@@ -10,6 +10,29 @@ class SpendLedger:
         """Create an empty SpendLedger."""
         # One entry per call, appended without a lock: parallel sync nodes use several threads.
         self._entries: list[tuple[str, Spend]] = []
+        self._max_calls: int | None = None
+        self._calls_before_limit = 0
+
+    def limit_calls(self, max_calls: int | None) -> None:
+        """Allow only so many more calls: the ones recorded before this are not counted.
+
+        Args:
+            max_calls: The most calls that may be recorded from now on; no limit if None.
+        """
+        self._max_calls = max_calls
+        self._calls_before_limit = len(self._entries)
+
+    @property
+    def max_calls(self) -> int | None:
+        """The most calls allowed since the limit was given; None if there is no limit."""
+        return self._max_calls
+
+    @property
+    def calls_left(self) -> int | None:
+        """How many more calls the limit allows; None if there is no limit."""
+        if self._max_calls is None:
+            return None
+        return self._max_calls - (len(self._entries) - self._calls_before_limit)
 
     def record(self, answered_model_id: str, spend: Spend) -> None:
         """Record what one model call spent.
@@ -30,3 +53,11 @@ class SpendLedger:
             else:
                 totals[answered_model_id] = spend
         return totals
+
+    @property
+    def context_tokens(self) -> int | None:
+        """The tokens in and out of the last call recorded, or None if there is none."""
+        if not self._entries:
+            return None
+        usage = self._entries[-1][1].usage
+        return usage.input_tokens + usage.output_tokens

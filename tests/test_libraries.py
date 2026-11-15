@@ -25,10 +25,13 @@ def test_an_unknown_attribute_names_module_and_attribute_in_the_error() -> None:
         apply_library_settings({"sample_library": {"telemetry": False}})
 
 
-def test_a_non_bool_value_for_a_bool_setting_is_rejected() -> None:
-    with pytest.raises(ConfigError, match=r"sample_library.*verbose.*true or false"):
-        apply_library_settings({"sample_library": {"verbose": "false"}})
+def test_a_non_bool_value_for_a_bool_setting_is_rejected_by_type_and_never_repeated() -> None:
+    with pytest.raises(ConfigError) as error:
+        apply_library_settings({"sample_library": {"verbose": "s3cret-value"}})
 
+    assert str(error.value) == (
+        "Library 'sample_library' setting 'verbose' must be true or false, got str"
+    )
     assert sample_library.verbose is False
 
 

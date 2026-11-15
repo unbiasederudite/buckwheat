@@ -132,6 +132,48 @@ async def test_a_reply_without_text_fails_but_keeps_the_tokens_it_cost(
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
 
 
+@pytest.mark.parametrize(
+    ("finish_reason", "problem"),
+    [
+        ("length", "cut off by the token limit"),
+        ("content_filter", "withheld by the provider"),
+    ],
+)
+async def test_a_reply_that_is_cut_off_or_withheld_fails_but_keeps_the_tokens_it_cost(
+    monkeypatch: pytest.MonkeyPatch, method: str, finish_reason: str, problem: str
+) -> None:
+    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, litellm_reply("half an answ", finish_reason=finish_reason))
+    model = Model(litellm_model_id="openai/gpt-4o")
+
+    with pytest.raises(ModelFailedError, match=f"Cannot read reply: {problem}") as error:
+        await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+
+    assert "half an answ" not in str(error.value)
+    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+
+
+async def test_a_cut_off_reply_fails_even_when_it_holds_a_complete_tool_call(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    call = litellm_tool_call("c1", "add", '{"a": 1, "b": 2}')
+    fake_litellm(monkeypatch, litellm_reply(None, tool_calls=[call], finish_reason="length"))
+
+    with pytest.raises(ModelFailedError, match="cut off by the token limit"):
+        await complete(Model(litellm_model_id="openai/gpt-4o"), method, [user_message("hi")])
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "tool_calls", "function_call", "weird"])
+async def test_any_other_finish_reason_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, method: str, finish_reason: str
+) -> None:
+    fake_litellm(monkeypatch, litellm_reply("fine", finish_reason=finish_reason))
+
+    reply = await complete(Model(litellm_model_id="openai/gpt-4o"), method, [user_message("hi")])
+
+    assert reply.text == "fine"
+
+
 async def test_the_request_describes_the_tools_to_the_model(
     monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
@@ -184,6 +226,55 @@ async def test_tool_calls_and_results_in_the_history_are_sent_in_litellm_format(
             ],
         },
         {"role": "tool", "tool_call_id": "c1", "content": "5"},
+    ]
+
+
+async def test_user_messages_in_a_row_are_sent_as_one_message(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    history = [
+        user_message("<conversation_summary>\nThey met.\n</conversation_summary>"),
+        user_message("What next?"),
+        Message(role="assistant", parts=[TextPart(text="Dinner.")]),
+        user_message("Where?"),
+    ]
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, history)
+
+    assert calls[0]["messages"][1:] == [
+        {
+            "role": "user",
+            "content": "<conversation_summary>\nThey met.\n</conversation_summary>\n\nWhat next?",
+        },
+        {"role": "assistant", "content": "Dinner."},
+        {"role": "user", "content": "Where?"},
+    ]
+
+
+async def test_tool_results_in_a_row_stay_separate_messages(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    calls_made: list[TextPart | ToolCallPart | ToolResultPart] = [
+        ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 1, "b": 1}),
+        ToolCallPart(tool_call_id="c2", tool_name="add", arguments={"a": 2, "b": 2}),
+    ]
+    history = [
+        user_message("add"),
+        Message(role="assistant", parts=calls_made),
+        Message(role="tool", parts=[ToolResultPart(tool_call_id="c1", text="2")]),
+        Message(role="tool", parts=[ToolResultPart(tool_call_id="c2", text="4")]),
+    ]
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, history)
+
+    assert [m["role"] for m in calls[0]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
     ]
 
 

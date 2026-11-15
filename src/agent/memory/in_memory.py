@@ -17,6 +17,7 @@ from agent.turn import Turn
 class _StoredSession:
     agent_name: str
     turns: list[Turn] = field(default_factory=list)
+    context_tokens: int | None = None
 
 
 @Memory.register_plugin("in_memory")
@@ -52,6 +53,20 @@ class InMemoryMemory(Memory):
     @override
     async def list_turns(self, session_id: str) -> list[Turn]:
         return list(self._find(session_id).turns)
+
+    @override
+    async def replace_turns(self, session_id: str, turns: list[Turn]) -> None:
+        stored = self._find(session_id)
+        stored.turns = list(turns)
+        stored.context_tokens = None
+
+    @override
+    async def set_context_tokens(self, session_id: str, context_tokens: int) -> None:
+        self._find(session_id).context_tokens = context_tokens
+
+    @override
+    async def get_context_tokens(self, session_id: str) -> int | None:
+        return self._find(session_id).context_tokens
 
     @override
     @asynccontextmanager

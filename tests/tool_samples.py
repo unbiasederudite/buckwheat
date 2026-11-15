@@ -1,8 +1,10 @@
 """Functions used as Python tools by the tests."""
 
+import asyncio
 import datetime
 import functools
 import threading
+import time
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -159,3 +161,20 @@ def unsupported_type(a: Unsupported) -> None:
 
 
 NOT_CALLABLE = 42
+
+
+def repeat(text: str, times: int) -> str:
+    """Repeat a text."""
+    return text * times
+
+
+async def sleep_async(seconds: float) -> str:
+    """Sleep without blocking, then say so."""
+    await asyncio.sleep(seconds)
+    return "slept"
+
+
+def sleep_sync(seconds: float) -> str:
+    """Sleep, blocking its thread, then say so."""
+    time.sleep(seconds)
+    return "slept"

@@ -38,7 +38,7 @@ class PythonTool(Tool):
 
     @override
     def check_setup(self) -> None:
-        """Load the function and describe its parameters to catch a function that cannot be a tool.
+        """Check that the function can be used as a tool.
 
         Raises:
             ConfigError: If the path cannot be loaded or is not a function, the function has no
@@ -51,7 +51,7 @@ class PythonTool(Tool):
             raise ConfigError(msg)
 
     @override
-    async def call(self, arguments: Mapping[str, Any]) -> str:
+    async def _call(self, arguments: Mapping[str, Any]) -> str:
         function = self._load_function()
         arguments_model = self._build_arguments_model()
         try:

@@ -18,6 +18,7 @@ from agent.tools.base import Tool
 from agent.usage import Usage
 from fakes import (
     FAKE_COST,
+    FAKE_USAGE,
     HELPER,
     LARGE,
     MODELS,
@@ -25,6 +26,7 @@ from fakes import (
     FailingAgent,
     FailsOnceAgent,
     RecordingAgent,
+    SilentAgent,
     make_failing_manager,
     make_manager,
     make_session,
@@ -139,6 +141,38 @@ async def test_agent_receives_the_tools_it_names() -> None:
     await session.send_turn("hi")
 
     assert recorder.calls[0].tools == {"add": add}
+
+
+async def test_a_message_over_the_limit_is_refused_before_anything_runs() -> None:
+    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
+    memory = InMemoryMemory()
+    session = await make_manager(recorder, memory=memory, max_user_message_chars=5).create_session(
+        "helper"
+    )
+
+    with pytest.raises(NotAllowedError, match="Cannot send message: 6 characters, the limit is 5"):
+        await session.send_turn("abcdef")
+
+    assert recorder.calls == []
+    assert await memory.list_turns(session.session_id) == []
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n\t "])
+async def test_an_empty_or_blank_message_is_refused_and_nothing_is_stored(text: str) -> None:
+    session = await make_manager().create_session("helper")
+
+    with pytest.raises(NotAllowedError, match="Cannot send message: it is empty"):
+        await session.send_turn(text)
+
+    assert await session.history() == []
+
+
+async def test_a_message_at_the_limit_runs() -> None:
+    session = await make_manager(max_user_message_chars=5).create_session("helper")
+
+    turn = await session.send_turn("abcde")
+
+    assert turn.error_message is None
 
 
 async def test_an_offered_tool_list_replaces_the_agents_tools_and_is_stored_on_the_turn() -> None:
@@ -295,3 +329,46 @@ async def test_a_session_deleted_from_the_memory_raises_when_read() -> None:
 
     with pytest.raises(SessionNotFoundError, match=session.session_id):
         await session.history()
+
+
+async def test_a_completed_turn_stores_the_context_its_last_model_call_ended_with() -> None:
+    memory = InMemoryMemory()
+    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    assert await memory.get_context_tokens(session.session_id) is None
+
+    await session.send_turn("hi")
+
+    expected = FAKE_USAGE.input_tokens + FAKE_USAGE.output_tokens
+    assert await memory.get_context_tokens(session.session_id) == expected
+
+
+async def test_a_turn_with_no_model_call_leaves_the_stored_context_alone() -> None:
+    memory = InMemoryMemory()
+    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    await session.send_turn("works")
+    stored = await memory.get_context_tokens(session.session_id)
+    silent = SilentAgent(instructions="Be brief.", model_name="small")
+    same_session = await make_manager(silent, memory=memory).get_session(session.session_id)
+
+    turn = await same_session.send_turn("no model needed")
+
+    assert turn.spend == {}
+    assert stored is not None
+    assert await memory.get_context_tokens(session.session_id) == stored
+
+
+async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
+    memory = InMemoryMemory()
+    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    await session.send_turn("works")
+    stored = await memory.get_context_tokens(session.session_id)
+    failing = FailingAgent(
+        instructions="Be brief.", model_name="small", error=RuntimeError("x"), spent={}
+    )
+    same_session = await make_manager(failing, memory=memory).get_session(session.session_id)
+
+    with pytest.raises(TurnFailedError):
+        await same_session.send_turn("fails")
+
+    assert stored is not None
+    assert await memory.get_context_tokens(session.session_id) == stored

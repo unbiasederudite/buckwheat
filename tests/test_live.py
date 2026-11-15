@@ -16,14 +16,9 @@ from agent.messages import ToolResultPart
 from agent.model import Model
 from agent.tools.base import Tool
 from fakes import make_manager
+from live_support import LIVE
 
-pytestmark = [
-    pytest.mark.live,
-    pytest.mark.skipif(
-        not os.environ.get("OPENAI_API_KEY"),
-        reason="OPENAI_API_KEY is not set; `make live` loads it from .env",
-    ),
-]
+pytestmark = LIVE
 
 LIVE_MODEL_ID = os.environ.get("AGENT_LIVE_MODEL", "openai/gpt-4o-mini")
 LIVE_PARAMS = {"max_tokens": 40, "temperature": 0}
@@ -86,6 +81,7 @@ async def test_an_unknown_model_fails_the_turn_without_touching_history(
 
 async def test_a_session_manager_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
     config_data = {
+        "memory": {"type": "in_memory"},
         "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
         "agents": {"helper": {"type": "langgraph", **AGENT.model_dump()}},
         "library_settings": {"litellm": {"suppress_debug_info": True}},

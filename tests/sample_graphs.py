@@ -25,6 +25,19 @@ def build_single(llm: BaseChatModel) -> Graph:
     return builder.compile()
 
 
+def build_runaway(llm: BaseChatModel) -> Graph:
+    """One node that asks the chat model and then always runs again: a loop that never ends."""
+
+    async def call_model(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await llm.ainvoke(state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("call_model", call_model)
+    builder.add_edge(START, "call_model")
+    builder.add_edge("call_model", "call_model")
+    return builder.compile()
+
+
 def build_single_sync(llm: BaseChatModel) -> Graph:
     """One node written the way most LangGraph examples are: a plain function that calls invoke."""
 

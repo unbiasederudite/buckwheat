@@ -3,7 +3,6 @@
 import asyncio
 import copy
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -11,74 +10,20 @@ from typing import Any
 import pytest
 
 from agent.exceptions import TurnFailedError
-from agent.manager import SessionManager
-from agent.messages import ToolCallPart, ToolResultPart
-from agent.session import Session
-from agent.turn import Turn
-from e2e_support import SINGLE, TOOLS, build_manager, tool_agent
+from e2e_support import build_manager, tool_agent
+from fakes import SUMMARY_INSTRUCTIONS
+from live_support import (
+    LIVE,
+    PARAMS,
+    live_config,
+    open_live_session,
+    tool_calls,
+    tool_results,
+)
 
-pytestmark = [
-    pytest.mark.live,
-    pytest.mark.skipif(
-        not os.environ.get("OPENAI_API_KEY"),
-        reason="OPENAI_API_KEY is not set; `make live` loads it from .env",
-    ),
-]
+pytestmark = LIVE
 
 EXAMPLE_CONFIG = json.loads(Path("config.example.json").read_text())
-PARAMS = {"temperature": 0, "max_tokens": 150}
-ALL_TOOLS = ["add", "add_async", "greet", "as_dict", "fails", "leaks_secret"]
-
-
-def live_config(agents: dict[str, Any] | None = None) -> dict[str, Any]:
-    default_agents = {
-        "assistant": tool_agent(["add", "greet", "as_dict"], model_params=PARAMS),
-        "plain": {
-            "type": "langgraph",
-            "instructions": "Answer in one short sentence.",
-            "model_name": "small",
-            "model_params": PARAMS,
-            "entrypoint": SINGLE,
-        },
-    }
-    return {
-        "models": {
-            "small": {"litellm_model_id": "openai/gpt-4o-mini"},
-            "large": {"litellm_model_id": "openai/gpt-4o"},
-            "bad_key": {
-                "litellm_model_id": "openai/gpt-4o-mini",
-                "litellm_params": {"api_key": "sk-not-a-real-key", "num_retries": 0},
-            },
-        },
-        "tools": {name: {"type": "python", "path": path} for name, path in TOOLS.items()},
-        "agents": agents or default_agents,
-        "library_settings": {"litellm": {"suppress_debug_info": True}},
-    }
-
-
-async def open_live_session(
-    tmp_path: Path, agent_name: str = "assistant", agents: dict[str, Any] | None = None
-) -> Session:
-    manager: SessionManager = build_manager(tmp_path, live_config(agents))
-    return await manager.create_session(agent_name)
-
-
-def tool_calls(turn: Turn) -> list[ToolCallPart]:
-    return [
-        part
-        for message in turn.response_messages
-        for part in message.parts
-        if isinstance(part, ToolCallPart)
-    ]
-
-
-def tool_results(turn: Turn) -> list[ToolResultPart]:
-    return [
-        part
-        for message in turn.response_messages
-        for part in message.parts
-        if isinstance(part, ToolResultPart)
-    ]
 
 
 def only_agent(tool_names: list[str]) -> dict[str, Any]:
@@ -218,7 +163,7 @@ async def test_parallel_threads_are_all_counted_against_one_call(tmp_path: Path)
             "entrypoint": "sample_graphs:build_parallel_sync",
         },
     }
-    manager = build_manager(tmp_path, live_config(agents))
+    manager = build_manager(tmp_path, live_config(agents=agents))
     single = await (await manager.create_session("single")).send_turn("Say hello.")
     parallel = await (await manager.create_session("parallel")).send_turn("Say hello.")
 
@@ -230,7 +175,7 @@ async def test_a_cut_off_tool_call_fails_the_turn_but_keeps_what_it_cost(tmp_pat
     capped = tool_agent(["greet"], model_params={**PARAMS, "max_tokens": 12})
     session = await open_live_session(tmp_path, agents={"assistant": capped})
 
-    with pytest.raises(TurnFailedError, match="arguments of tool 'greet' are not a JSON object"):
+    with pytest.raises(TurnFailedError, match="Cannot read reply: cut off by the token limit"):
         await session.send_turn("Use the greet tool for Ada.")
 
     [failed] = await session._memory.list_turns(session.session_id)
@@ -326,3 +271,30 @@ async def test_the_shipped_example_config_runs_its_tool_agent_with_a_real_model(
     assert turn.response_messages[-1].text.strip()
     assert turn.cost.usd is not None
     assert turn.cost.usd > 0
+
+
+async def test_a_long_conversation_is_summarized_and_the_model_still_knows_the_start(
+    tmp_path: Path,
+) -> None:
+    compaction = {
+        "type": "summarize",
+        "model_name": "small",
+        "instructions": SUMMARY_INSTRUCTIONS,
+        "model_params": {"temperature": 0},  # a steadier summary
+        "threshold": 0.5,
+        "keep_recent_turns": 1,
+    }
+    config = live_config(compaction=compaction, context_window=120)
+    session = await build_manager(tmp_path, config).create_session("plain")
+
+    await session.send_turn("My name is Ada and my favorite number is 42. Reply with: ok.")
+    for word in ("one", "two", "three", "four"):
+        await session.send_turn(f"Reply with the single word: {word}.")
+    turn = await session.send_turn("What is my name? Answer with the name only.")
+
+    assert turn.error_message is None
+    assert "Ada" in turn.response_messages[-1].text
+    [summary, *_] = await session._memory.list_turns(session.session_id)
+    assert summary.user_message.text.startswith("<conversation_summary>\n")
+    assert (await session.history())[0] == summary.user_message
+    assert (await session.usage()).input_tokens > 0

@@ -17,6 +17,12 @@ from agent.strict import StrictModel
 from agent.tools.base import Tool
 from agent.usage import Usage
 
+# The finish reasons (OpenAI's, as LiteLLM maps them) after which a reply is not a usable answer.
+_UNFINISHED_REASONS = {
+    "length": "cut off by the token limit",
+    "content_filter": "withheld by the provider",
+}
+
 
 class Model(StrictModel):
     """A language model, reached through LiteLLM.
@@ -24,10 +30,12 @@ class Model(StrictModel):
     Attributes:
         litellm_model_id: The LiteLLM model id, such as "openai/gpt-4o-mini".
         litellm_params: Extra arguments for every LiteLLM call, such as timeouts or prices.
+        context_window: Tokens the Model accepts as input; LiteLLM's figure if omitted.
     """
 
     litellm_model_id: str
     litellm_params: dict[str, Any] = Field(default_factory=dict)
+    context_window: int | None = Field(default=None, gt=0, strict=True)
 
     def with_params(self, litellm_params: Mapping[str, Any]) -> Self:
         """Copy this Model with more LiteLLM arguments.
@@ -39,6 +47,22 @@ class Model(StrictModel):
             A copy with the merged arguments.
         """
         return self.model_copy(update={"litellm_params": {**self.litellm_params, **litellm_params}})
+
+    def get_context_window(self) -> int | None:
+        """Find how many tokens the Model accepts as input.
+
+        Returns:
+            The configured `context_window`, else LiteLLM's figure, else None if neither is known.
+        """
+        if self.context_window is not None:
+            return self.context_window
+        # Imported here so that importing this module does not load LiteLLM.
+        import litellm
+
+        try:
+            return litellm.get_model_info(self.litellm_model_id).get("max_input_tokens")
+        except litellm.exceptions.ModelNotMappedError:
+            return None
 
     def complete(
         self,
@@ -60,13 +84,15 @@ class Model(StrictModel):
             The assistant Message.
 
         Raises:
-            ModelFailedError: If the reply has no text and no tool call, a tool call's
-                arguments are not a JSON object, or the reply cannot be read.
+            ModelFailedError: If the Turn has made all the model calls it may, the reply was cut
+                off or withheld, has no text and no tool call, a tool call's arguments are not a
+                JSON object, or the reply cannot be read.
             Exception: LiteLLM's own errors (provider, network, timeout) pass through unchanged.
         """
         # Imported here so that importing this module does not load LiteLLM.
         import litellm
 
+        _check_calls_left(spend_ledger)
         response = litellm.completion(**self._request(instructions, history, tools))
         return _read_response(response, self.litellm_model_id, spend_ledger)
 
@@ -90,13 +116,15 @@ class Model(StrictModel):
             The assistant Message.
 
         Raises:
-            ModelFailedError: If the reply has no text and no tool call, a tool call's
-                arguments are not a JSON object, or the reply cannot be read.
+            ModelFailedError: If the Turn has made all the model calls it may, the reply was cut
+                off or withheld, has no text and no tool call, a tool call's arguments are not a
+                JSON object, or the reply cannot be read.
             Exception: LiteLLM's own errors (provider, network, timeout) pass through unchanged.
         """
         # Imported here so that importing this module does not load LiteLLM.
         import litellm
 
+        _check_calls_left(spend_ledger)
         response = await litellm.acompletion(**self._request(instructions, history, tools))
         return _read_response(response, self.litellm_model_id, spend_ledger)
 
@@ -106,6 +134,7 @@ class Model(StrictModel):
         messages = [{"role": "system", "content": instructions}]
         for message in history:
             messages.extend(_to_litellm_messages(message))
+        messages = _merge_user_messages(messages)  # Some providers refuse two in a row.
         # The request's own arguments come last: the parameters cannot replace them.
         request: dict[str, Any] = {
             **self.litellm_params,
@@ -117,6 +146,17 @@ class Model(StrictModel):
             # Without this LiteLLM imports its MCP gateway, which needs the `mcp` package.
             request["_skip_mcp_handler"] = True
         return request
+
+
+def _check_calls_left(spend_ledger: SpendLedger) -> None:
+    max_calls = spend_ledger.max_calls
+    calls_left = spend_ledger.calls_left
+    if max_calls is not None and calls_left is not None and calls_left <= 0:
+        msg = (
+            f"Cannot call model: {max_calls - calls_left} calls made in this Turn, "
+            f"the limit is {max_calls}"
+        )
+        raise ModelFailedError(msg)
 
 
 def _read_response(response: Any, requested_model_id: str, spend_ledger: SpendLedger) -> Message:
@@ -145,7 +185,12 @@ def _to_cost(response: Any) -> Cost:
 
 
 def _to_message(response: Any) -> Message:
-    litellm_message = response.choices[0].message
+    choice = response.choices[0]
+    problem = _UNFINISHED_REASONS.get(choice.finish_reason)
+    if problem is not None:
+        msg = f"Cannot read reply: {problem}"
+        raise ModelFailedError(msg)
+    litellm_message = choice.message
     parts: list[Part] = [TextPart(text=litellm_message.content)] if litellm_message.content else []
     parts.extend(_to_tool_call_part(tool_call) for tool_call in litellm_message.tool_calls or [])
     if not parts:
@@ -155,8 +200,8 @@ def _to_message(response: Any) -> Message:
 
 
 def _answered_model_id(response: Any, requested_model_id: str) -> str:
-    name = str(response.model or requested_model_id)
-    return name.rpartition("/")[2] or name
+    model_id = str(response.model or requested_model_id)
+    return model_id.rpartition("/")[2] or model_id
 
 
 def _to_tool_call_part(tool_call: Any) -> ToolCallPart:
@@ -174,6 +219,19 @@ def _to_tool_call_part(tool_call: Any) -> ToolCallPart:
 def _to_litellm_tool(name: str, tool: Tool) -> dict[str, Any]:
     function = {"name": name, "description": tool.description, "parameters": tool.input_schema}
     return {"type": "function", "function": function}
+
+
+def _merge_user_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    for message in messages:
+        if message["role"] == "user" and merged and merged[-1]["role"] == "user":
+            merged[-1] = {
+                **merged[-1],
+                "content": f"{merged[-1]['content']}\n\n{message['content']}",
+            }
+        else:
+            merged.append(message)
+    return merged
 
 
 def _to_litellm_messages(message: Message) -> list[dict[str, Any]]:

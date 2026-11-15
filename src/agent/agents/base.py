@@ -21,6 +21,8 @@ class Agent(Plugin):
         model_name: Name of the Model the Agent normally uses.
         model_params: Extra arguments for the Model's calls; they win over the Model's own.
         tool_names: Names of the configured Tools the Agent may use.
+        max_model_calls: The most model calls the Agent may make in one Turn, not counting the
+            summary of a compaction; no limit if omitted.
     """
 
     _plugins: ClassVar[dict[str, type[Plugin]]] = {}
@@ -30,6 +32,7 @@ class Agent(Plugin):
     model_name: str
     model_params: dict[str, Any] = Field(default_factory=dict)
     tool_names: list[str] = Field(default_factory=list)
+    max_model_calls: int | None = Field(default=None, gt=0, strict=True)
 
     async def run(
         self,

@@ -17,6 +17,9 @@ TOOLS = {
     "as_dict": "tool_samples:as_dict",
     "fails": "tool_samples:fails",
     "leaks_secret": "tool_samples:leaks_secret",
+    "repeat": "tool_samples:repeat",
+    "sleep_async": "tool_samples:sleep_async",
+    "sleep_sync": "tool_samples:sleep_sync",
 }
 TOOL_LOOP = "examples.simple_agent:build_graph"
 SINGLE = "sample_graphs:build_single"
@@ -43,6 +46,10 @@ def make_config(
     *,
     params: dict[str, Any] | None = None,
     agents: dict[str, Any] | None = None,
+    compaction: dict[str, Any] | None = None,
+    context_window: int | None = None,
+    limits: dict[str, Any] | None = None,
+    tool_fields: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """A config with two models, all the test tools and the given Agents (or two default ones)."""
     litellm_params = {"api_base": provider.url, "num_retries": 0, "timeout": 10, **(params or {})}
@@ -55,15 +62,31 @@ def make_config(
             "entrypoint": SINGLE,
         },
     }
-    return {
+    window = {} if context_window is None else {"context_window": context_window}
+    config: dict[str, Any] = {
+        "memory": {"type": "in_memory"},
         "models": {
-            "small": {"litellm_model_id": "openai/gpt-4o-mini", "litellm_params": litellm_params},
-            "large": {"litellm_model_id": "openai/gpt-4o", "litellm_params": litellm_params},
+            "small": {
+                "litellm_model_id": "openai/gpt-4o-mini",
+                "litellm_params": litellm_params,
+                **window,
+            },
+            "large": {
+                "litellm_model_id": "openai/gpt-4o",
+                "litellm_params": litellm_params,
+                **window,
+            },
         },
-        "tools": {name: {"type": "python", "path": path} for name, path in TOOLS.items()},
+        "tools": {
+            name: {"type": "python", "path": path, **(tool_fields or {}).get(name, {})}
+            for name, path in TOOLS.items()
+        },
         "agents": agents or default_agents,
         "library_settings": {"litellm": {"suppress_debug_info": True}},
     }
+    if compaction is not None:
+        config["compaction"] = compaction
+    return {**config, **(limits or {})}
 
 
 def build_manager(tmp_path: Path, config: dict[str, Any]) -> SessionManager:
@@ -80,7 +103,19 @@ async def open_session(
     *,
     params: dict[str, Any] | None = None,
     agents: dict[str, Any] | None = None,
+    compaction: dict[str, Any] | None = None,
+    context_window: int | None = None,
+    limits: dict[str, Any] | None = None,
+    tool_fields: dict[str, dict[str, Any]] | None = None,
 ) -> Session:
     """A new Session of the named Agent in a manager built from a config for the provider."""
-    manager = build_manager(tmp_path, make_config(provider, params=params, agents=agents))
-    return await manager.create_session(agent_name)
+    config = make_config(
+        provider,
+        params=params,
+        agents=agents,
+        compaction=compaction,
+        context_window=context_window,
+        limits=limits,
+        tool_fields=tool_fields,
+    )
+    return await build_manager(tmp_path, config).create_session(agent_name)

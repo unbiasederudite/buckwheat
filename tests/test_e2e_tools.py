@@ -68,6 +68,46 @@ async def test_the_model_is_offered_the_tools_with_their_schemas_and_sees_the_re
     assert tool_messages(second) == [{"role": "tool", "tool_call_id": "call_1", "content": "5"}]
 
 
+async def test_a_long_tool_result_reaches_the_model_and_the_history_cut_and_marked(
+    tmp_path: Path, scripted: Scripted
+) -> None:
+    call = ("call_1", "repeat", '{"text": "ab", "times": 100}')
+    provider = scripted(tool_reply(call), text_reply("Too long."))
+    agents = {"assistant": tool_agent(["repeat"])}
+    session = await open_session(
+        tmp_path, provider, agents=agents, tool_fields={"repeat": {"max_result_chars": 10}}
+    )
+
+    turn = await session.send_turn("Repeat it")
+
+    sent = str(tool_messages(provider.requests[1])[0]["content"])
+    assert sent.startswith("ababababab\n[truncated: showing 10 of 200 characters")
+    stored = turn.response_messages[1].parts[0]
+    assert stored.type == "tool_result"
+    assert stored.text == sent
+
+
+async def test_a_tool_that_takes_too_long_is_reported_to_the_model_and_the_turn_goes_on(
+    tmp_path: Path, scripted: Scripted
+) -> None:
+    call = ("call_1", "sleep_async", '{"seconds": 5}')
+    provider = scripted(tool_reply(call), text_reply("It was too slow."))
+    agents = {"assistant": tool_agent(["sleep_async"])}
+    session = await open_session(
+        tmp_path, provider, agents=agents, tool_fields={"sleep_async": {"timeout": 0.05}}
+    )
+
+    turn = await session.send_turn("Sleep")
+
+    assert tool_messages(provider.requests[1])[0]["content"] == (
+        "Cannot run tool: timed out after 0.05 seconds"
+    )
+    result = turn.response_messages[1].parts[0]
+    assert result.type == "tool_result"
+    assert result.is_error
+    assert turn.response_messages[-1].text == "It was too slow."
+
+
 async def test_a_turn_adds_up_the_spend_of_every_model_call_in_its_loop(
     tmp_path: Path, scripted: Scripted
 ) -> None:

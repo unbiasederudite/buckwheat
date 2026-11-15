@@ -30,7 +30,7 @@ def apply_library_settings(library_settings: Mapping[str, Mapping[str, Any]]) ->
             if isinstance(getattr(module, setting_name), bool) and not isinstance(value, bool):
                 msg = (
                     f"Library {module_name!r} setting {setting_name!r} "
-                    f"must be true or false, got {value!r}"
+                    f"must be true or false, got {type(value).__name__}"
                 )
                 raise ConfigError(msg)
             setattr(module, setting_name, value)

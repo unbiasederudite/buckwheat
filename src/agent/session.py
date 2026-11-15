@@ -3,14 +3,20 @@
 from collections.abc import Mapping
 
 from agent.agents.base import Agent
+from agent.compaction.base import Compaction
 from agent.cost import Cost
-from agent.exceptions import NotAllowedError, TurnFailedError, describe_error
+from agent.exceptions import (
+    CompactionFailedError,
+    NotAllowedError,
+    TurnFailedError,
+    describe_error,
+)
 from agent.ledger import SpendLedger
 from agent.memory.base import Memory
 from agent.messages import Message, TextPart
 from agent.model import Model
 from agent.tools.base import Tool
-from agent.turn import Turn
+from agent.turn import Turn, completed_messages
 from agent.usage import Usage
 
 
@@ -24,6 +30,9 @@ class Session:
         models: Mapping[str, Model],
         tools: Mapping[str, Tool],
         memory: Memory,
+        compaction: Compaction | None = None,
+        *,
+        max_user_message_chars: int | None = None,
     ) -> None:
         """Create a Session handle.
 
@@ -33,12 +42,16 @@ class Session:
             models: The available Models, by name.
             tools: The available Tools, by name.
             memory: Where the Session's Turns are stored.
+            compaction: How the Session shrinks its history; none if omitted.
+            max_user_message_chars: The most characters of a user message; no limit if omitted.
         """
         self._session_id = session_id
         self._agent = agent
         self._models = models
         self._tools = tools
         self._memory = memory
+        self._compaction = compaction
+        self._max_user_message_chars = max_user_message_chars
 
     @property
     def session_id(self) -> str:
@@ -49,18 +62,12 @@ class Session:
         """Read the Messages of the completed Turns.
 
         Returns:
-            The Messages of the completed Turns, oldest first.
+            The Messages of the Turns that did not fail, oldest first.
 
         Raises:
             SessionNotFoundError: If the Session no longer exists in the Memory.
         """
-        turns = await self._memory.list_turns(self.session_id)
-        return [
-            message
-            for turn in turns
-            if turn.error_message is None
-            for message in (turn.user_message, *turn.response_messages)
-        ]
+        return completed_messages(await self._memory.list_turns(self.session_id))
 
     async def usage(self) -> Usage:
         """Total the tokens consumed by the Session.
@@ -105,10 +112,12 @@ class Session:
 
         Raises:
             SessionNotFoundError: If the Session no longer exists in the Memory.
-            NotAllowedError: If the Model or a Tool is unknown.
+            NotAllowedError: If the message is blank or longer than the limit, or the Model or a
+                Tool is unknown.
             SessionBusyError: If the Session is already running a Turn.
             TurnFailedError: If the Agent fails; the failed Turn is stored.
         """
+        self._check_message(text)
         model_name = (
             self._agent.model_name if requested_model_name is None else requested_model_name
         )
@@ -119,10 +128,12 @@ class Session:
         tools = self._find_tools(tool_names)
         async with self._memory.turn_slot(self.session_id):
             user_message = Message(role="user", parts=[TextPart(text=text)])
-            history = [*await self.history(), user_message]
+            history = await self.history()
             model = self._models[model_name]
             spend_ledger = SpendLedger()
-            response_messages, error = await self._run(model, history, tools, spend_ledger)
+            response_messages, error = await self._run(
+                model, history, user_message, tools, spend_ledger
+            )
             error_message = None if error is None else describe_error(error)
             turn = Turn(
                 requested_model_id=model.litellm_model_id,
@@ -133,9 +144,21 @@ class Session:
                 error_message=error_message,
             )
             await self._memory.add_turn(self.session_id, turn)
+            context_tokens = spend_ledger.context_tokens
+            if error is None and context_tokens is not None:
+                await self._memory.set_context_tokens(self.session_id, context_tokens)
         if error is not None:
             raise TurnFailedError(error_message) from error
         return turn
+
+    def _check_message(self, text: str) -> None:
+        if not text.strip():
+            msg = "Cannot send message: it is empty"
+            raise NotAllowedError(msg)
+        limit = self._max_user_message_chars
+        if limit is not None and len(text) > limit:
+            msg = f"Cannot send message: {len(text)} characters, the limit is {limit}"
+            raise NotAllowedError(msg)
 
     def _find_tools(self, tool_names: list[str]) -> dict[str, Tool]:
         tools: dict[str, Tool] = {}
@@ -150,10 +173,41 @@ class Session:
         self,
         model: Model,
         history: list[Message],
+        user_message: Message,
         tools: Mapping[str, Tool],
         spend_ledger: SpendLedger,
     ) -> tuple[list[Message], Exception | None]:
         try:
+            if self._compaction is not None:
+                history = await self._compact(self._compaction, model, history, spend_ledger)
+            spend_ledger.limit_calls(self._agent.max_model_calls)  # The summary is not counted.
+            history = [*history, user_message]
             return await self._agent.run(model, history, tools, spend_ledger=spend_ledger), None
         except Exception as error:
             return [], error
+
+    async def _compact(
+        self,
+        compaction: Compaction,
+        model: Model,
+        history: list[Message],
+        spend_ledger: SpendLedger,
+    ) -> list[Message]:
+        turns = await self._memory.list_turns(self.session_id)
+        context_tokens = await self._memory.get_context_tokens(self.session_id)
+        try:
+            if not compaction.should_compact(
+                turns, context_tokens=context_tokens, context_window=model.get_context_window()
+            ):
+                return history
+            compaction_model = (
+                model if compaction.model_name is None else self._models[compaction.model_name]
+            ).with_params(compaction.model_params)
+            compacted = await compaction.compact(
+                turns, model=compaction_model, spend_ledger=spend_ledger
+            )
+        except Exception as error:
+            msg = f"Cannot compact history: {describe_error(error)}"
+            raise CompactionFailedError(msg) from error
+        await self._memory.replace_turns(self.session_id, compacted)
+        return await self.history()

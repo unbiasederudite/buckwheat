@@ -12,6 +12,7 @@ from pydantic import ConfigDict, Field
 
 import sample_library
 from agent.agents.base import Agent
+from agent.compaction.base import Compaction
 from agent.cost import Cost
 from agent.exceptions import ConfigError
 from agent.ledger import SpendLedger
@@ -29,6 +30,11 @@ from agent.usage import Usage
 FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
 FAKE_COST = Cost(usd=0.25)
 UNKNOWN_COST = Cost(usd=None)
+SUMMARY_INSTRUCTIONS = (
+    "Summarize the conversation. Keep every fact the user stated, open questions and tool results."
+)
+SUMMARY_USAGE = Usage(input_tokens=1000, output_tokens=100)
+SUMMARY_COST = Cost(usd=0.5)
 
 
 def usages(spend: Mapping[str, Spend]) -> dict[str, Usage]:
@@ -93,6 +99,20 @@ class EchoAgent(Agent):
         return _reply(f"echo: {history[-1].text}", model, spend_ledger)
 
 
+class SilentAgent(Agent):
+    """An Agent that replies 'silent' without calling any model."""
+
+    async def _run(
+        self,
+        model: Model,
+        history: list[Message],
+        tools: Mapping[str, Tool],
+        *,
+        spend_ledger: SpendLedger,
+    ) -> list[Message]:
+        return [Message(role="assistant", parts=[TextPart(text="silent")])]
+
+
 class ShoutAgent(Agent):
     """An Agent that replies with the last user text in upper case."""
 
@@ -114,6 +134,22 @@ class Call:
     model: Model
     history: list[Message]
     tools: Mapping[str, Tool]
+
+
+class TimeoutRaisingTool(Tool):
+    """A Tool kind whose call raises a TimeoutError of its own, at once."""
+
+    @property
+    def description(self) -> str:
+        return "Raises a timeout."
+
+    @property
+    def input_schema(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {}}
+
+    async def _call(self, arguments: Mapping[str, Any]) -> str:
+        msg = "its own"
+        raise TimeoutError(msg)
 
 
 class RecordingAgent(Agent):
@@ -214,6 +250,63 @@ class BlockingAgent(Agent):
         return _reply(f"echo: {history[-1].text}", model, spend_ledger)
 
 
+class FakeCompaction(Compaction):
+    """A Compaction that, from `after_turns` Turns on, keeps a summary and the last `keep` Turns.
+
+    It records its calls and one spend of its own, and may be told to fail.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    after_turns: int = 4
+    keep: int = 2
+    summary_text: str = "SUMMARY"
+    error: Exception | None = None
+    trigger_error: Exception | None = None
+    calls: list[tuple[int | None, list[Turn], int | None]] = Field(default_factory=list)
+    compacted_with: list[Model] = Field(default_factory=list)
+
+    def should_compact(
+        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+    ) -> bool:
+        self.calls.append((context_window, turns, context_tokens))
+        if self.trigger_error is not None:
+            raise self.trigger_error
+        return len(turns) >= self.after_turns
+
+    async def compact(
+        self,
+        turns: list[Turn],
+        *,
+        model: Model,
+        spend_ledger: SpendLedger,
+    ) -> list[Turn]:
+        self.compacted_with.append(model)
+        spend_ledger.record("summarizer", Spend(usage=SUMMARY_USAGE, cost=SUMMARY_COST))
+        if self.error is not None:
+            raise self.error
+        summary = make_turn(self.summary_text)
+        return [summary.model_copy(update={"response_messages": []}), *turns[-self.keep :]]
+
+
+class DropCompaction(Compaction):
+    """A Compaction that makes no model call and keeps only the last Turn."""
+
+    def should_compact(
+        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+    ) -> bool:
+        return len(turns) > 1
+
+    async def compact(
+        self,
+        turns: list[Turn],
+        *,
+        model: Model,
+        spend_ledger: SpendLedger,
+    ) -> list[Turn]:
+        return turns[-1:]
+
+
 HELPER = EchoAgent(instructions="Be brief.", model_name="small")
 SMALL = Model(litellm_model_id="test/small")
 LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
@@ -226,6 +319,8 @@ def make_manager(
     models: Mapping[str, Model] = MODELS,
     tools: Mapping[str, Tool] | None = None,
     memory: Memory | None = None,
+    compaction: Compaction | None = None,
+    max_user_message_chars: int | None = None,
 ) -> SessionManager:
     """A SessionManager with one Agent, named `helper`."""
     return SessionManager(
@@ -233,6 +328,8 @@ def make_manager(
         models,
         {} if tools is None else tools,
         InMemoryMemory() if memory is None else memory,
+        compaction,
+        max_user_message_chars=max_user_message_chars,
     )
 
 
@@ -265,18 +362,23 @@ def litellm_reply(
     tool_calls: list[SimpleNamespace] | None = None,
     answered_model: str | None = None,
     response_cost: float | None = None,
+    finish_reason: str = "stop",
 ) -> SimpleNamespace:
     """A reply shaped like LiteLLM's, with the given text, tool calls and token counts.
 
-    Like a real reply it always has `model` (None when not given) and `hidden_params`, which
-    always holds `response_cost` (None when LiteLLM cannot price the call).
+    Like a real reply it always has `model` (None when not given), a `finish_reason` ("stop" when
+    not given, as LiteLLM sets it) and `hidden_params`, which always holds `response_cost` (None
+    when LiteLLM cannot price the call).
     """
     hidden_params: dict[str, Any] = {"response_cost": response_cost}
     usage = usage or SimpleNamespace(
         prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, prompt_tokens_details=None
     )
+    choice = SimpleNamespace(
+        message=SimpleNamespace(content=text, tool_calls=tool_calls), finish_reason=finish_reason
+    )
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text, tool_calls=tool_calls))],
+        choices=[choice],
         usage=usage,
         model=answered_model,
         hidden_params=hidden_params,

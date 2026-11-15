@@ -9,6 +9,7 @@ import pytest
 
 import sample_library
 from agent.bootstrap import build_session_manager
+from agent.compaction.summarize import SummarizeCompaction
 from agent.config import Config, load_config
 from agent.exceptions import ConfigError
 from agent.memory.in_memory import InMemoryMemory
@@ -18,6 +19,7 @@ from agent.usage import Usage
 from fakes import EchoAgent, fake_litellm, litellm_reply, litellm_tool_call
 
 VALID: dict[str, Any] = {
+    "memory": {"type": "in_memory"},
     "models": {
         "small": {"litellm_model_id": "test/small"},
         "large": {"litellm_model_id": "test/large", "litellm_params": {"temperature": 0.2}},
@@ -38,7 +40,14 @@ def write_config(directory: Path, config_data: dict[str, Any]) -> Path:
     return path
 
 
-def test_valid_file_loads_with_agents_and_default_memory(tmp_path: Path) -> None:
+def test_a_config_without_a_memory_section_is_rejected(tmp_path: Path) -> None:
+    config_data = {key: value for key, value in VALID.items() if key != "memory"}
+
+    with pytest.raises(ConfigError, match=r"memory\s+Field required"):
+        load_config(write_config(tmp_path, config_data))
+
+
+def test_valid_file_loads_with_agents_and_memory(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, VALID))
 
     assert isinstance(config.agents["helper"], EchoAgent)
@@ -225,6 +234,7 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
     tmp_path: Path,
 ) -> None:
     config_data = {
+        "memory": {"type": "in_memory"},
         "models": {
             "small": {
                 "litellm_model_id": "openai/gpt-4o",
@@ -400,3 +410,113 @@ def test_a_tool_that_fails_its_startup_check_stops_the_build_naming_the_tool(
 
     with pytest.raises(ConfigError, match=r"Cannot set up tools\.bad: Invalid 'path'"):
         build_session_manager(config)
+
+
+COMPACTION = {
+    "type": "summarize",
+    "model_name": "small",
+    "instructions": "Summarize.",
+    "threshold": 0.7,
+    "keep_recent_turns": 3,
+}
+
+
+def with_compaction(compaction: dict[str, Any], **models: Any) -> dict[str, Any]:
+    window = {"litellm_model_id": "test/small", "context_window": 8000}
+    known = {"small": window, "large": {**window, "litellm_model_id": "test/large"}}
+    return {**VALID, "models": {**known, **models}, "compaction": compaction}
+
+
+def test_a_compaction_section_picks_its_plugin_by_type(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+
+    assert isinstance(config.compaction, SummarizeCompaction)
+    assert (config.compaction.threshold, config.compaction.keep_recent_turns) == (0.7, 3)
+
+
+def test_the_model_params_of_a_compaction_are_read_and_empty_when_not_set(tmp_path: Path) -> None:
+    plain = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+    params = {"temperature": 0, "max_tokens": 300}
+    given = load_config(
+        write_config(tmp_path, with_compaction({**COMPACTION, "model_params": params}))
+    )
+
+    assert plain.compaction is not None
+    assert given.compaction is not None
+    assert plain.compaction.model_params == {}
+    assert given.compaction.model_params == params
+
+
+def test_a_compaction_that_names_an_unknown_model_is_rejected_at_load(tmp_path: Path) -> None:
+    entry = {**COMPACTION, "model_name": "nonsense"}
+
+    with pytest.raises(ConfigError, match="Compaction names unknown model 'nonsense'"):
+        load_config(write_config(tmp_path, with_compaction(entry)))
+
+
+@pytest.mark.parametrize(
+    "missing", ["model_name", "instructions", "threshold", "keep_recent_turns"]
+)
+def test_summarize_needs_all_its_fields(tmp_path: Path, missing: str) -> None:
+    entry = {key: value for key, value in COMPACTION.items() if key != missing}
+
+    with pytest.raises(ConfigError, match=missing):
+        load_config(write_config(tmp_path, with_compaction(entry)))
+
+
+def test_the_compaction_section_is_optional(tmp_path: Path) -> None:
+    assert load_config(write_config(tmp_path, VALID)).compaction is None
+
+
+def test_compaction_is_checked_and_handed_to_the_sessions(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+
+    manager = build_session_manager(config)
+
+    assert manager._compaction is config.compaction
+
+
+def test_the_message_limit_is_none_when_not_set_and_handed_to_the_sessions(tmp_path: Path) -> None:
+    assert load_config(write_config(tmp_path, VALID)).max_user_message_chars is None
+    config = load_config(write_config(tmp_path, {**VALID, "max_user_message_chars": 300}))
+
+    manager = build_session_manager(config)
+
+    assert config.max_user_message_chars == 300
+    assert manager._max_user_message_chars == 300
+
+
+def test_a_message_limit_below_one_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="max_user_message_chars"):
+        load_config(write_config(tmp_path, {**VALID, "max_user_message_chars": 0}))
+
+
+def test_a_tool_entry_may_set_its_timeout(tmp_path: Path) -> None:
+    entry = {**TOOL_ENTRY, "timeout": 2.5}
+    config = load_config(
+        write_config(tmp_path, {**VALID, "tools": {"add": entry, "other": TOOL_ENTRY}})
+    )
+
+    assert config.tools["add"].timeout == 2.5
+    assert config.tools["other"].timeout is None
+
+
+def test_a_tool_entry_may_set_its_result_limit(tmp_path: Path) -> None:
+    entry = {**TOOL_ENTRY, "max_result_chars": 300}
+    config = load_config(
+        write_config(tmp_path, {**VALID, "tools": {"add": entry, "other": TOOL_ENTRY}})
+    )
+
+    assert config.tools["add"].max_result_chars == 300
+    assert config.tools["other"].max_result_chars is None
+
+
+def test_a_tool_result_limit_below_one_is_rejected(tmp_path: Path) -> None:
+    entry = {**TOOL_ENTRY, "max_result_chars": 0}
+
+    with pytest.raises(ConfigError, match="max_result_chars"):
+        load_config(write_config(tmp_path, {**VALID, "tools": {"add": entry}}))
+
+
+def test_without_compaction_a_model_needs_no_context_window(tmp_path: Path) -> None:
+    build_session_manager(load_config(write_config(tmp_path, VALID)))

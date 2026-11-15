@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 
 from agent.agents.base import Agent
+from agent.compaction.base import Compaction
 from agent.exceptions import NotAllowedError
 from agent.memory.base import Memory
 from agent.model import Model
@@ -19,6 +20,9 @@ class SessionManager:
         models: Mapping[str, Model],
         tools: Mapping[str, Tool],
         memory: Memory,
+        compaction: Compaction | None = None,
+        *,
+        max_user_message_chars: int | None = None,
     ) -> None:
         """Create a SessionManager.
 
@@ -27,11 +31,15 @@ class SessionManager:
             models: The available Models, by name.
             tools: The available Tools, by name.
             memory: Where Sessions are stored.
+            compaction: How Sessions shrink their history; none if omitted.
+            max_user_message_chars: The most characters of a user message; no limit if omitted.
         """
         self._agents = agents
         self._models = models
         self._tools = tools
         self._memory = memory
+        self._compaction = compaction
+        self._max_user_message_chars = max_user_message_chars
 
     async def create_session(self, agent_name: str) -> Session:
         """Create an empty Session.
@@ -72,4 +80,12 @@ class SessionManager:
         return self._agents[agent_name]
 
     def _session(self, session_id: str, agent: Agent) -> Session:
-        return Session(session_id, agent, self._models, self._tools, self._memory)
+        return Session(
+            session_id,
+            agent,
+            self._models,
+            self._tools,
+            self._memory,
+            self._compaction,
+            max_user_message_chars=self._max_user_message_chars,
+        )

@@ -1,0 +1,163 @@
+"""The numeric settings of limits and compaction accept numbers, and nothing that looks like one."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent.config import load_config
+from agent.exceptions import ConfigError
+
+BASE: dict[str, Any] = {
+    "memory": {"type": "in_memory"},
+    "models": {"small": {"litellm_model_id": "test/small"}},
+    "agents": {"a": {"type": "fakes:EchoAgent", "instructions": "x", "model_name": "small"}},
+    "tools": {"t": {"type": "python", "path": "tool_samples:add"}},
+}
+COMPACTION = {
+    "type": "summarize",
+    "model_name": "small",
+    "instructions": "Summarize.",
+    "threshold": 0.8,
+    "keep_recent_turns": 2,
+}
+
+
+def load(tmp_path: Path, where: str, field: str, value: object) -> None:
+    config = json.loads(json.dumps(BASE))
+    if where == "config":
+        config[field] = value
+    elif where == "agent":
+        config["agents"]["a"][field] = value
+    elif where == "tool":
+        config["tools"]["t"][field] = value
+    elif where == "model":
+        config["models"]["small"][field] = value
+    else:
+        config["compaction"] = {**COMPACTION, field: value}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    load_config(path)
+
+
+INTEGER_SETTINGS = [
+    ("tool", "max_result_chars"),
+    ("config", "max_user_message_chars"),
+    ("agent", "max_model_calls"),
+    ("model", "context_window"),
+    ("compaction", "keep_recent_turns"),
+]
+NUMBER_SETTINGS = [("tool", "timeout"), ("compaction", "threshold")]
+
+
+@pytest.mark.parametrize(("where", "field"), INTEGER_SETTINGS)
+@pytest.mark.parametrize("value", [True, "10", 2.0, 1.5, float("inf")], ids=repr)
+def test_an_integer_setting_rejects_what_only_looks_like_an_integer(
+    tmp_path: Path, where: str, field: str, value: object
+) -> None:
+    with pytest.raises(ConfigError, match=field):
+        load(tmp_path, where, field, value)
+
+
+@pytest.mark.parametrize(("where", "field"), NUMBER_SETTINGS)
+@pytest.mark.parametrize("value", [True, "0.5", float("nan"), float("inf")], ids=repr)
+def test_a_number_setting_rejects_what_only_looks_like_a_number(
+    tmp_path: Path, where: str, field: str, value: object
+) -> None:
+    with pytest.raises(ConfigError, match=field):
+        load(tmp_path, where, field, value)
+
+
+@pytest.mark.parametrize(("where", "field"), [*INTEGER_SETTINGS, *NUMBER_SETTINGS])
+@pytest.mark.parametrize("value", [0, -1], ids=repr)
+def test_a_setting_that_is_zero_or_negative_is_rejected(
+    tmp_path: Path, where: str, field: str, value: object
+) -> None:
+    with pytest.raises(ConfigError, match=field):
+        load(tmp_path, where, field, value)
+
+
+@pytest.mark.parametrize(("where", "field"), INTEGER_SETTINGS)
+@pytest.mark.parametrize("value", [1, 10, 10**9])
+def test_an_integer_setting_accepts_integers(
+    tmp_path: Path, where: str, field: str, value: int
+) -> None:
+    load(tmp_path, where, field, value)
+
+
+@pytest.mark.parametrize(
+    ("where", "field", "value"),
+    [
+        ("tool", "timeout", 1),
+        ("tool", "timeout", 0.05),
+        ("compaction", "threshold", 1),
+        ("compaction", "threshold", 0.01),
+    ],
+)
+def test_a_number_setting_accepts_integers_and_decimals(
+    tmp_path: Path, where: str, field: str, value: float
+) -> None:
+    load(tmp_path, where, field, value)
+
+
+@pytest.mark.parametrize(
+    ("where", "field"),
+    [
+        ("config", "max_tool_results_chars"),
+        ("agent", "max_model_call"),
+        ("tool", "timeout_seconds"),
+    ],
+)
+def test_a_misspelled_setting_is_rejected_by_name(tmp_path: Path, where: str, field: str) -> None:
+    with pytest.raises(ConfigError, match=rf"{field}\s+Extra inputs"):
+        load(tmp_path, where, field, 5)
+
+
+# --- a value that is not a name is never repeated in an error ---
+
+MARKER = "ZZ-MARKER-ZZ"
+EXAMPLE = json.loads((Path(__file__).parent.parent / "config.example.json").read_text())
+# The keys whose value is the name of something: an error repeats it so that a typo can be seen.
+NAMED = {"type", "path", "entrypoint", "model_name", "tool_names"}
+
+
+def leaf_paths(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    """The path to every leaf of a config, and an extra unknown key in every object."""
+    if isinstance(node, dict):
+        paths = [(*path, "unknown_key")]
+        for key, value in node.items():
+            paths.extend(leaf_paths(value, (*path, key)))
+        return paths
+    if isinstance(node, list):
+        return [p for i, item in enumerate(node) for p in leaf_paths(item, (*path, i))]
+    return [path]
+
+
+def planted(path: tuple[Any, ...], value: object) -> dict[str, Any]:
+    config: dict[str, Any] = json.loads(json.dumps(EXAMPLE))
+    node: Any = config
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    return config
+
+
+@pytest.mark.parametrize("path", leaf_paths(EXAMPLE), ids=lambda p: ".".join(map(str, p)))
+@pytest.mark.parametrize("value", [MARKER, [MARKER], {"k": MARKER}], ids=["text", "list", "object"])
+def test_a_bad_value_is_never_repeated_unless_it_is_a_name(
+    tmp_path: Path, path: tuple[Any, ...], value: object
+) -> None:
+    from agent.bootstrap import build_session_manager
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(planted(path, value)))
+
+    try:
+        build_session_manager(load_config(config_path))
+    except ConfigError as error:
+        message = str(error)
+    else:
+        return  # the value was accepted
+    named = any(key in NAMED for key in path if isinstance(key, str))
+    assert named or MARKER not in message, f"{'.'.join(map(str, path))}: {message}"
