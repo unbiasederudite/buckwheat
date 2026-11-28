@@ -15,7 +15,10 @@ from live_support import LIVE, example_config, open_config_session, tool_calls
 pytestmark = LIVE
 
 FACTS = "My name is Ada, I live in Lviv and my lucky number is 42. Reply with: ok."
-RECALL = "Using only what I told you: my name, my city and my lucky number? Answer in 6 words."
+RECALL = (
+    "Using only what I told you: my name, my city and my lucky number? "
+    "Answer in one short sentence that includes all three."
+)
 TAG = "<conversation_summary>\n"
 
 
@@ -187,7 +190,7 @@ async def test_a_summary_cut_off_by_max_tokens_fails_the_turn_and_loses_nothing(
 
     error, before, spent = await send_until_it_fails(session)
 
-    assert str(error).startswith("CompactionFailedError: Cannot compact history: ")
+    assert str(error).startswith("CompactionFailedError: Cannot compact history (Caused by ")
     assert "cut off by the token limit" in str(error)
     assert await session.history() == before
     assert (await session.usage()).input_tokens > spent  # the summary call was billed
@@ -201,13 +204,13 @@ async def test_a_summarizer_the_provider_refuses_fails_the_turn_with_a_labelled_
 
     error, before, _ = await send_until_it_fails(session)
 
-    assert str(error).startswith("CompactionFailedError: Cannot compact history: ")
+    assert str(error).startswith("CompactionFailedError: Cannot compact history (Caused by ")
     assert "BadRequestError" in str(error)
     assert await session.history() == before
 
 
 async def test_a_model_the_library_does_not_know_fails_fast_without_a_window(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     data = example_config(compaction=summarize())
     data["models"]["small"]["litellm_model_id"] = "openai/gpt-4o-mini-not-a-real-model"
@@ -215,7 +218,8 @@ async def test_a_model_the_library_does_not_know_fails_fast_without_a_window(
     data["agents"]["assistant"]["tool_names"] = []
     session = await open_config_session(tmp_path, data)
 
-    with pytest.raises(TurnFailedError, match="Missing 'context_window'"):
+    with pytest.raises(TurnFailedError, match=r"Cannot compact history \(Caused by ConfigError\)"):
         await session.send_turn("Say hi.")
+    assert "Missing 'context_window'" in caplog.text
 
     assert (await session.usage()).input_tokens == 0

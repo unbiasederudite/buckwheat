@@ -1,5 +1,6 @@
 """The session manager: creating Sessions and getting existing ones."""
 
+import logging
 from collections.abc import Mapping
 
 from agent.agents.base import Agent
@@ -9,6 +10,8 @@ from agent.memory.base import Memory
 from agent.model import Model
 from agent.session import Session
 from agent.tools.base import Tool
+
+logger = logging.getLogger(__name__)
 
 
 class SessionManager:
@@ -53,9 +56,13 @@ class SessionManager:
         Raises:
             NotAllowedError: If the Agent is unknown.
         """
-        agent = self._find_agent(agent_name)
+        if agent_name not in self._agents:
+            msg = f"Unknown agent {agent_name!r}"
+            raise NotAllowedError(msg)
+        agent = self._agents[agent_name]
         session_id = await self._memory.create_session(agent_name)
-        return self._session(session_id, agent)
+        logger.info("session_created", extra={"session_id": session_id, "agent_name": agent_name})
+        return self._session(session_id, agent_name, agent)
 
     async def get_session(self, session_id: str) -> Session:
         """Get an existing Session.
@@ -71,17 +78,16 @@ class SessionManager:
             NotAllowedError: If the Session's Agent is no longer configured.
         """
         agent_name = await self._memory.get_agent_name(session_id)
-        return self._session(session_id, self._find_agent(agent_name))
-
-    def _find_agent(self, agent_name: str) -> Agent:
         if agent_name not in self._agents:
             msg = f"Unknown agent {agent_name!r}"
             raise NotAllowedError(msg)
-        return self._agents[agent_name]
+        agent = self._agents[agent_name]
+        return self._session(session_id, agent_name, agent)
 
-    def _session(self, session_id: str, agent: Agent) -> Session:
+    def _session(self, session_id: str, agent_name: str, agent: Agent) -> Session:
         return Session(
             session_id,
+            agent_name,
             agent,
             self._models,
             self._tools,

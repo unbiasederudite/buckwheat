@@ -1,12 +1,15 @@
 import asyncio
+from typing import Any
 
 import pytest
 
+from agent.cost import Cost
 from agent.exceptions import (
     AgentFailedError,
     NotAllowedError,
     SessionBusyError,
     SessionNotFoundError,
+    ToolFailedError,
     TurnFailedError,
 )
 from agent.manager import SessionManager
@@ -26,7 +29,9 @@ from fakes import (
     FailingAgent,
     FailsOnceAgent,
     RecordingAgent,
+    ReturningAgent,
     SilentAgent,
+    SlowWriteMemory,
     make_failing_manager,
     make_manager,
     make_session,
@@ -259,7 +264,7 @@ async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> Non
     manager = make_failing_manager(RuntimeError("bug"))
     session = await manager.create_session("helper")
 
-    with pytest.raises(TurnFailedError, match="bug"):
+    with pytest.raises(TurnFailedError, match=r"^RuntimeError$"):
         await session.send_turn("hi")
 
     assert await session.history() == []
@@ -302,9 +307,16 @@ async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
 
 @pytest.mark.parametrize(
     ("error", "expected_error_message"),
-    [(TimeoutError(), "TimeoutError"), (RuntimeError("bug"), "RuntimeError: bug")],
+    [
+        (TimeoutError(), "TimeoutError"),
+        (RuntimeError("bug"), "RuntimeError"),  # the text of a foreign error is not public
+        (
+            ToolFailedError("Cannot run 'x': timed out"),
+            "ToolFailedError: Cannot run 'x': timed out",
+        ),
+    ],
 )
-async def test_failure_text_names_the_exception_type_even_without_a_message(
+async def test_failure_text_names_the_exception_type_and_the_text_only_of_our_own_errors(
     error: Exception, expected_error_message: str
 ) -> None:
     memory = InMemoryMemory()
@@ -363,7 +375,10 @@ async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
     await session.send_turn("works")
     stored = await memory.get_context_tokens(session.session_id)
     failing = FailingAgent(
-        instructions="Be brief.", model_name="small", error=RuntimeError("x"), spent={}
+        instructions="Be brief.",
+        model_name="small",
+        error=RuntimeError("x"),
+        spent={},
     )
     same_session = await make_manager(failing, memory=memory).get_session(session.session_id)
 
@@ -372,3 +387,79 @@ async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
 
     assert stored is not None
     assert await memory.get_context_tokens(session.session_id) == stored
+
+
+SPENT = {"test/small": Spend(usage=Usage(input_tokens=3, output_tokens=2), cost=Cost(usd=0.5))}
+
+
+async def test_a_cancelled_turn_is_stored_as_failed_with_the_spend_of_its_finished_calls() -> None:
+    blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
+    session = await make_manager(blocker).create_session("helper")
+    task = asyncio.create_task(session.send_turn("hi"))
+    await blocker.started.get()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    [stored] = await session._memory.list_turns(session.session_id)
+    assert stored.error_message == "CancelledError"
+    assert stored.user_message.text == "hi"
+    assert stored.response_messages == []
+    assert stored.spend == SPENT
+    assert await session.history() == []
+    assert await session.usage() == SPENT["test/small"].usage
+
+
+async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_session() -> None:
+    blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
+    session = await make_manager(blocker).create_session("helper")
+    blocker.release.set()
+    await session.send_turn("one")
+    context_before = await session._memory.get_context_tokens(session.session_id)
+    blocker.release.clear()
+    task = asyncio.create_task(session.send_turn("two"))
+    await blocker.started.get()  # the first run's signal
+    await blocker.started.get()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await session._memory.get_context_tokens(session.session_id) == context_before
+    blocker.release.set()
+    turn = await session.send_turn("three")
+
+    assert turn.error_message is None
+    assert [m.text for m in await session.history() if m.role == "user"] == ["one", "three"]
+
+
+async def test_a_cancellation_during_a_slow_save_stops_it_and_frees_the_session() -> None:
+    memory = SlowWriteMemory()
+    session = await make_manager(memory=memory).create_session("helper")
+    task = asyncio.create_task(session.send_turn("first"))
+    await memory.writing.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await session.send_turn("second")
+
+    stored = await memory.list_turns(session.session_id)
+    assert [turn.user_message.text for turn in stored] == ["second"]
+
+
+@pytest.mark.parametrize("response", [None, "a text", ["a text"]])
+async def test_an_agent_that_returns_no_list_of_messages_fails_the_turn_which_is_stored(
+    response: Any,
+) -> None:
+    memory = InMemoryMemory()
+    agent = ReturningAgent(instructions="Be brief.", model_name="small", response=response)
+    session = await make_manager(agent, memory=memory).create_session("helper")
+    expected = "AgentFailedError: Cannot run agent: it did not return a list of Messages"
+
+    with pytest.raises(TurnFailedError) as caught:
+        await session.send_turn("hi")
+
+    assert str(caught.value) == expected
+    [stored] = await memory.list_turns(session.session_id)
+    assert stored.error_message == expected

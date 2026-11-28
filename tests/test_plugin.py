@@ -1,3 +1,4 @@
+import re
 import sys
 from importlib import import_module
 from typing import ClassVar
@@ -103,8 +104,11 @@ def test_a_path_to_something_that_is_not_a_plugin_of_the_family_is_rejected(path
 
 
 def test_a_missing_dependency_inside_a_builtin_is_not_reported_as_an_unknown_type() -> None:
-    expected = "Cannot load type 'needs_missing': No module named 'a_package_that_is_not_installed'"
-    with pytest.raises(ConfigError, match=expected):
+    expected = (
+        "Cannot load type 'needs_missing' "
+        "(Caused by ModuleNotFoundError: No module named 'a_package_that_is_not_installed')"
+    )
+    with pytest.raises(ConfigError, match=re.escape(expected)):
         Greeter.get_plugin("needs_missing")
 
 
@@ -118,7 +122,7 @@ def test_a_missing_dependency_inside_a_builtin_is_not_reported_as_an_unknown_typ
 def test_a_builtin_that_fails_while_importing_is_a_config_error_with_the_reason(
     type_name: str, reason: str
 ) -> None:
-    with pytest.raises(ConfigError, match=rf"Cannot load type {type_name!r}: {reason}"):
+    with pytest.raises(ConfigError, match=rf"Cannot load type {type_name!r} \(Caused by {reason}"):
         Greeter.get_plugin(type_name)
 
 

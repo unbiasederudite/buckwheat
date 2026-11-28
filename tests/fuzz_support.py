@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
+from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 
@@ -145,3 +146,8 @@ class SmartProvider:
 
     def _bill(self, prompt: int, completion: int) -> None:
         self.billed.append((prompt, completion))
+
+
+def provider_for(small: int, large: int, **fields: Any) -> SmartProvider:
+    windows = {"gpt-4o-mini": small, "gpt-4o": large}
+    return SmartProvider(windows, SUMMARY_INSTRUCTIONS, random.Random(0), **fields)  # noqa: S311

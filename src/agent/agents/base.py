@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from agent.exceptions import AgentFailedError
 from agent.ledger import SpendLedger
 from agent.messages import Message
 from agent.model import Model
@@ -30,7 +31,7 @@ class Agent(Plugin):
 
     instructions: str
     model_name: str
-    model_params: dict[str, Any] = Field(default_factory=dict)
+    model_params: dict[str, Any] = Field(default_factory=dict, repr=False)
     tool_names: list[str] = Field(default_factory=list)
     max_model_calls: int | None = Field(default=None, gt=0, strict=True)
 
@@ -56,9 +57,16 @@ class Agent(Plugin):
         Raises:
             AgentFailedError: If the run fails.
         """
-        return await self._run(
+        response_messages = await self._run(
             model.with_params(self.model_params), history, tools or {}, spend_ledger=spend_ledger
         )
+        if not (
+            isinstance(response_messages, list)
+            and all(isinstance(message, Message) for message in response_messages)
+        ):
+            msg = "Cannot run agent: it did not return a list of Messages"
+            raise AgentFailedError(msg)
+        return response_messages
 
     @abstractmethod
     async def _run(

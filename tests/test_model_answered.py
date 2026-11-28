@@ -83,11 +83,6 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeProvider]:
     server.close()
 
 
-@pytest.fixture(params=["complete", "acomplete"])
-def method(request: pytest.FixtureRequest) -> str:
-    return str(request.param)
-
-
 async def answered_model_id(
     provider: FakeProvider, method: str, requested_model_id: str, replied_model: Any
 ) -> str:

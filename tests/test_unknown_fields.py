@@ -17,6 +17,7 @@ MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
         Usage(),
         Cost(),
         Turn(
+            turn_id="t1",
             requested_model_id="m",
             user_message=MESSAGE,
             response_messages=[],

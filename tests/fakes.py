@@ -1,6 +1,7 @@
 """Fakes and builders shared by the tests."""
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -10,7 +11,6 @@ import litellm
 import pytest
 from pydantic import ConfigDict, Field
 
-import sample_library
 from agent.agents.base import Agent
 from agent.compaction.base import Compaction
 from agent.cost import Cost
@@ -31,7 +31,11 @@ FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
 FAKE_COST = Cost(usd=0.25)
 UNKNOWN_COST = Cost(usd=None)
 SUMMARY_INSTRUCTIONS = (
-    "Summarize the conversation. Keep every fact the user stated, open questions and tool results."
+    "You are compacting a conversation to save space. Write a summary that lets the "
+    "conversation carry on as if nothing were lost. Keep every fact the user stated "
+    "(names, numbers, preferences, decisions), open questions and the results of tool calls. "
+    "If the text starts with an earlier summary, keep everything in it. "
+    "Leave out small talk and repeated acknowledgements. Write plain text."
 )
 SUMMARY_USAGE = Usage(input_tokens=1000, output_tokens=100)
 SUMMARY_COST = Cost(usd=0.5)
@@ -50,6 +54,7 @@ def costs(spend: Mapping[str, Spend]) -> dict[str, Cost]:
 def make_turn(text: str = "hi", cost: Cost | None = None) -> Turn:
     """A completed Turn whose response echoes the text."""
     return Turn(
+        turn_id=f"turn {text}",
         requested_model_id="test/small",
         user_message=Message(role="user", parts=[TextPart(text=text)]),
         response_messages=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
@@ -76,13 +81,33 @@ class BrokenSetupMemory(InMemoryMemory):
         raise ConfigError(msg)
 
 
-class SettingReaderMemory(InMemoryMemory):
-    """A Memory that records a library setting at the moment its startup check runs."""
+class SlowWriteMemory(InMemoryMemory):
+    """A Memory whose add_turn takes a moment, signalling when it starts."""
 
-    seen: list[bool] = Field(default_factory=list)
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    def check_setup(self) -> None:
-        self.seen.append(sample_library.verbose)
+    writing: asyncio.Event = Field(default_factory=asyncio.Event)
+
+    async def add_turn(self, session_id: str, turn: Turn) -> None:
+        self.writing.set()
+        await asyncio.sleep(0.05)
+        await super().add_turn(session_id, turn)
+
+
+class ReturningAgent(Agent):
+    """An Agent that returns whatever it was given, even what is no list of Messages."""
+
+    response: Any
+
+    async def _run(
+        self,
+        model: Model,
+        history: list[Message],
+        tools: Mapping[str, Tool],
+        *,
+        spend_ledger: SpendLedger,
+    ) -> list[Message]:
+        return self.response  # type: ignore[no-any-return]
 
 
 class EchoAgent(Agent):
@@ -230,10 +255,11 @@ class FailsOnceAgent(Agent):
 
 
 class BlockingAgent(Agent):
-    """An Agent that waits until released, signalling each time a run starts."""
+    """An Agent that records the given spend, then waits until released, signalling each run."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    spent: dict[str, Spend] = Field(default_factory=dict)
     started: asyncio.Queue[None] = Field(default_factory=asyncio.Queue)
     release: asyncio.Event = Field(default_factory=asyncio.Event)
 
@@ -245,6 +271,8 @@ class BlockingAgent(Agent):
         *,
         spend_ledger: SpendLedger,
     ) -> list[Message]:
+        for model_id, spend in self.spent.items():
+            spend_ledger.record(model_id, spend)
         self.started.put_nowait(None)
         await self.release.wait()
         return _reply(f"echo: {history[-1].text}", model, spend_ledger)
@@ -311,6 +339,14 @@ HELPER = EchoAgent(instructions="Be brief.", model_name="small")
 SMALL = Model(litellm_model_id="test/small")
 LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
 MODELS = {"small": SMALL, "large": LARGE}
+
+
+def cause_name(record: logging.LogRecord) -> str:
+    """The class of what went wrong in a record's error: its cause, or itself if it has none."""
+    assert record.exc_info is not None
+    error = record.exc_info[1]
+    assert error is not None
+    return type(error if error.__cause__ is None else error.__cause__).__name__
 
 
 def make_manager(
@@ -402,3 +438,8 @@ def fake_litellm(
     monkeypatch.setattr(litellm, "completion", completion)
     monkeypatch.setattr(litellm, "acompletion", acompletion)
     return requests
+
+
+def python_tool(name: str, **fields: object) -> Tool:
+    """A python Tool that runs a function of `tool_samples`."""
+    return Tool.build_plugin({"type": "python", "path": f"tool_samples:{name}", **fields})

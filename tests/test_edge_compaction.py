@@ -104,7 +104,10 @@ async def test_the_summarizer_is_shown_capped_and_timed_out_tool_results_as_they
     transcript = request["messages"][1]["content"]
     assert 'assistant called repeat({"text":"ab","times":50}) [c1]' in transcript
     assert "tool result [c1]: ababababab\n[truncated: showing 10 of 100 characters]" in transcript
-    assert "tool error [c2]: Cannot run tool: timed out after 0.1 seconds" in transcript
+    assert (
+        "tool error [c2]: ToolFailedError: Cannot run tool: timed out after 0.1 seconds"
+        in transcript
+    )
 
 
 async def test_failed_turns_do_not_count_as_turns_to_keep_or_to_summarize(

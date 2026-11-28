@@ -100,7 +100,7 @@ async def test_a_tool_that_takes_too_long_is_reported_to_the_model_and_the_turn_
     turn = await session.send_turn("Sleep")
 
     assert tool_messages(provider.requests[1])[0]["content"] == (
-        "Cannot run tool: timed out after 0.05 seconds"
+        "ToolFailedError: Cannot run tool: timed out after 0.05 seconds"
     )
     result = turn.response_messages[1].parts[0]
     assert result.type == "tool_result"
@@ -216,7 +216,7 @@ async def test_a_tool_that_raises_gives_the_model_only_the_error_type_not_the_se
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
     assert result.is_error
-    assert result.text == "Cannot run 'tool_samples:leaks_secret': RuntimeError"
+    assert result.text == "ToolFailedError: Cannot run tool (Caused by RuntimeError)"
     assert "hunter2" not in turn.model_dump_json()
     assert "hunter2" not in json.dumps(provider.requests)
     assert turn.response_messages[-1].text == "The tool failed, sorry."
@@ -235,7 +235,7 @@ async def test_arguments_of_the_wrong_type_come_back_as_an_error_naming_the_fiel
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
     assert result.is_error
-    assert "Invalid arguments of 'tool_samples:add'" in result.text
+    assert "invalid arguments" in result.text
     assert "CANARY" not in result.text
     assert "a" in result.text.splitlines()[2].strip()
     assert turn.error_message is None

@@ -29,7 +29,6 @@ from agent.agents.base import Agent
 from agent.exceptions import (
     AgentFailedError,
     ConfigError,
-    ModelFailedError,
     ToolFailedError,
     describe_error,
 )
@@ -124,15 +123,12 @@ class ModelChat(BaseChatModel):
         for bound_tool in bound:
             tool_name = bound_tool["function"]["name"]
             if tool_name not in self.tools:
-                msg = f"Tool {tool_name!r} is not configured"
+                msg = f"Unknown tool {tool_name!r}"
                 raise AgentFailedError(msg)
             tools[tool_name] = self.tools[tool_name]
         if kwargs:
-            names = ", ".join(sorted(kwargs))
-            msg = (
-                f"Cannot call the chat model with {names}: "
-                "set model parameters in the Agent's model_params"
-            )
+            argument_names = ", ".join(sorted(kwargs))
+            msg = f"Cannot call the chat model: unsupported arguments ({argument_names})"
             raise AgentFailedError(msg)
         return (self.model.with_params({"stop": stop}) if stop else self.model), tools
 
@@ -171,7 +167,10 @@ class LangGraphAgent(Agent):
             arguments = {"tools": None} if _takes_tools(build_graph) else {}
             inspect.signature(build_graph).bind(None, **arguments)
         except (TypeError, ValueError) as error:
-            msg = f"Invalid 'entrypoint': {self.entrypoint!r} cannot be called: {error}"
+            msg = (
+                f"Invalid 'entrypoint': {self.entrypoint!r} cannot be called "
+                f"(Caused by {describe_error(error, show_message=True)})"
+            )
             raise ConfigError(msg) from error
 
     @override
@@ -223,9 +222,8 @@ def _takes_tools(build_graph: Callable[..., Any]) -> bool:
 
 
 def _graph_failed(error: Exception) -> AgentFailedError:
-    ours = isinstance(error, AgentFailedError | ModelFailedError)  # Their text is safe to show.
-    reason = str(error) if ours else describe_error(error)
-    return AgentFailedError(f"Cannot run graph: {reason}")
+    msg = f"Cannot run graph (Caused by {describe_error(error)})"
+    return AgentFailedError(msg)
 
 
 def _to_result(message: Message) -> ChatResult:
@@ -253,15 +251,15 @@ def _kept(added: list[AIMessage | ToolMessage]) -> list[Message]:
     return [_from_langchain(message) for message in kept]
 
 
-def _to_langchain_tool(name: str, tool: Tool) -> StructuredTool:
+def _to_langchain_tool(tool_name: str, tool: Tool) -> StructuredTool:
     async def run(**arguments: Any) -> str:
         try:
-            return await tool.call(arguments)
+            return await tool.call(tool_name, arguments)
         except ToolFailedError as error:
-            raise ToolException(str(error)) from error
+            raise ToolException(describe_error(error)) from error
 
     return StructuredTool(
-        name=name,
+        name=tool_name,
         description=tool.description,
         args_schema=tool.input_schema,
         coroutine=run,

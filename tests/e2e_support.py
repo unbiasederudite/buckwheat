@@ -1,11 +1,15 @@
 """Helpers for end-to-end tests: a config file pointed at a scripted provider."""
 
+import asyncio
 import json
+import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from agent.bootstrap import build_session_manager
 from agent.config import load_config
+from agent.logs import JsonFormatter
 from agent.manager import SessionManager
 from agent.session import Session
 from scripted_provider import ScriptedProvider
@@ -23,6 +27,15 @@ TOOLS = {
 }
 TOOL_LOOP = "examples.simple_agent:build_graph"
 SINGLE = "sample_graphs:build_single"
+
+
+def print_logs(level: str = "DEBUG", formatter: logging.Formatter | None = None) -> None:
+    """Print our events to stderr, as an application would; JSON lines unless told otherwise."""
+    handler = logging.StreamHandler()
+    handler.setFormatter(formatter or JsonFormatter())
+    logger = logging.getLogger("agent")
+    logger.addHandler(handler)
+    logger.setLevel(level)
 
 
 def tool_agent(
@@ -82,7 +95,6 @@ def make_config(
             for name, path in TOOLS.items()
         },
         "agents": agents or default_agents,
-        "library_settings": {"litellm": {"suppress_debug_info": True}},
     }
     if compaction is not None:
         config["compaction"] = compaction
@@ -93,7 +105,15 @@ def build_manager(tmp_path: Path, config: dict[str, Any]) -> SessionManager:
     """Write the config to a file and build the SessionManager from it, as an application would."""
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
-    return build_session_manager(load_config(path))
+    loaded = load_config(path)
+    return build_session_manager(loaded)
+
+
+async def wait_until(condition: Callable[[], bool]) -> None:
+    """Wait for what a test depends on: a fixed sleep may be too short on a busy machine."""
+    async with asyncio.timeout(5):
+        while not condition():  # noqa: ASYNC110  (set by another thread, not an asyncio.Event)
+            await asyncio.sleep(0.01)
 
 
 async def open_session(

@@ -116,8 +116,12 @@ async def test_an_entrypoint_that_raises_while_building_the_graph_fails_the_run(
     spend_ledger = SpendLedger()
     agent = make_langgraph_agent("sample_graphs:build_raises")
 
-    with pytest.raises(AgentFailedError, match=r"Cannot run graph: ValueError: script bug"):
+    with pytest.raises(AgentFailedError) as raised:
         await agent.run(UNUSED_MODEL, [message("user", "hi")], spend_ledger=spend_ledger)
+
+    # the text of a script is not public, but the cause keeps it for the developer
+    assert str(raised.value) == "Cannot run graph (Caused by ValueError)"
+    assert str(raised.value.__cause__) == "script bug"
 
 
 async def test_an_entrypoint_that_does_not_return_a_compiled_graph_fails_the_turn() -> None:
@@ -256,7 +260,7 @@ async def test_a_per_call_argument_the_chat_model_cannot_apply_is_rejected() -> 
         instructions="Be brief.",
         spend_ledger=spend_ledger,
     )
-    expected = r"Cannot call the chat model with temperature: set model parameters in the Agent's"
+    expected = r"Cannot call the chat model: unsupported arguments \(temperature\)$"
 
     with pytest.raises(AgentFailedError, match=expected):
         await chat.ainvoke("hi", temperature=0.3)
@@ -275,7 +279,7 @@ async def test_a_tool_choice_given_to_bind_tools_is_rejected_when_the_chat_model
     )
     bound = chat.bind_tools([], tool_choice="required")
 
-    with pytest.raises(AgentFailedError, match="Cannot call the chat model with tool_choice"):
+    with pytest.raises(AgentFailedError, match=r"unsupported arguments \(tool_choice\)"):
         await bound.ainvoke("hi")
 
 
@@ -295,7 +299,7 @@ async def test_a_node_that_fails_after_a_model_call_keeps_the_tokens_it_spent() 
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "ok"})
     agent = make_langgraph_agent("sample_graphs:build_fails_after_a_call")
 
-    with pytest.raises(AgentFailedError, match=r"Cannot run graph: RuntimeError: node broke"):
+    with pytest.raises(AgentFailedError, match=r"^Cannot run graph \(Caused by RuntimeError\)$"):
         await agent.run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
@@ -331,7 +335,10 @@ async def test_a_reply_without_text_fails_the_turn_with_its_tokens(
     fake_litellm(monkeypatch, litellm_reply(None))
     model = Model(litellm_model_id="openai/gpt-4o")
 
-    with pytest.raises(AgentFailedError, match="Cannot run graph: Cannot read reply"):
+    with pytest.raises(
+        AgentFailedError,
+        match=r"Cannot run graph \(Caused by ModelFailedError: Cannot read reply: no text\)",
+    ):
         await make_langgraph_agent().run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
@@ -380,8 +387,10 @@ async def test_a_param_the_model_does_not_support_fails_the_turn_instead_of_bein
     manager = make_manager(agent, models={"small": model})
     session = await manager.create_session("helper")
 
-    with pytest.raises(TurnFailedError, match=r"UnsupportedParamsError.*temperature"):
+    with pytest.raises(TurnFailedError, match=r"\(Caused by UnsupportedParamsError\)$") as raised:
         await session.send_turn("hi")
+
+    assert "temperature" in str(raised.value.__cause__.__cause__)  # type: ignore[union-attr]
 
     assert await session.history() == []
 
@@ -392,8 +401,11 @@ async def test_provider_error_fails_the_turn_and_leaves_history_unchanged() -> N
     manager = make_manager(make_langgraph_agent(), models={"small": model})
     session = await manager.create_session("helper")
 
-    with pytest.raises(TurnFailedError, match=r"AuthenticationError.*bad key"):
+    with pytest.raises(TurnFailedError, match=r"\(Caused by AuthenticationError\)$") as raised:
         await session.send_turn("hi")
+
+    assert "bad key" not in str(raised.value)
+    assert "bad key" in str(raised.value.__cause__.__cause__)  # type: ignore[union-attr]
 
     assert await session.history() == []
 

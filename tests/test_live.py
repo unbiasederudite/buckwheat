@@ -84,7 +84,6 @@ async def test_a_session_manager_built_from_a_config_file_runs_a_real_turn(tmp_p
         "memory": {"type": "in_memory"},
         "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
         "agents": {"helper": {"type": "langgraph", **AGENT.model_dump()}},
-        "library_settings": {"litellm": {"suppress_debug_info": True}},
     }
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config_data))

@@ -2,7 +2,11 @@ import asyncio
 
 import pytest
 
-from agent.exceptions import NotAllowedError, SessionBusyError, SessionNotFoundError
+from agent.exceptions import (
+    NotAllowedError,
+    SessionBusyError,
+    SessionNotFoundError,
+)
 from agent.manager import SessionManager
 from agent.memory.in_memory import InMemoryMemory
 from fakes import HELPER, MODELS, BlockingAgent, ShoutAgent, make_manager
@@ -30,7 +34,10 @@ async def test_a_session_for_an_unknown_agent_is_rejected_and_nothing_is_created
 
 
 async def test_each_session_runs_its_own_agent() -> None:
-    agents = {"plain": HELPER, "loud": ShoutAgent(instructions="Be brief.", model_name="small")}
+    agents = {
+        "plain": HELPER,
+        "loud": ShoutAgent(instructions="Be brief.", model_name="small"),
+    }
     manager = SessionManager(agents, MODELS, {}, InMemoryMemory())
     plain = await manager.create_session("plain")
     loud = await manager.create_session("loud")

@@ -17,7 +17,7 @@ types:
 	uv run mypy
 
 test:
-	uv run pytest
+	uv run pytest -n auto
 
 live:
 	uv run --env-file .env pytest -m live --no-cov

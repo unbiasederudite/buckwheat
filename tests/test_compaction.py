@@ -71,6 +71,12 @@ async def test_the_old_turns_become_one_turn_whose_message_is_the_summary() -> N
     assert [turn.user_message for turn in kept] == [turn.user_message for turn in turns[2:]]
 
 
+async def test_the_summary_turn_has_no_turn_id_since_it_was_never_run() -> None:
+    [summary, *_] = await compact(long_turns(4), keep_recent_turns=2)
+
+    assert summary.turn_id is None
+
+
 async def test_the_summary_turn_carries_the_summed_spend_of_the_turns_it_replaces() -> None:
     turns = long_turns(4)
 

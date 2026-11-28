@@ -8,7 +8,9 @@ import pytest
 from agent.exceptions import NotAllowedError, TurnFailedError
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
-from test_compaction_settings import api_key, provider_for  # noqa: F401  (the key is autouse)
+from fuzz_support import provider_for
+
+pytestmark = pytest.mark.usefixtures("fake_api_key")
 
 RESULT_CHARS = 40  # each tool result of the scripted provider holds this many characters
 MARKER = "[truncated"

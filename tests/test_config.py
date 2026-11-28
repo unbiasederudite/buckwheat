@@ -1,13 +1,10 @@
-import json
 import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import litellm
 import pytest
 
-import sample_library
 from agent.bootstrap import build_session_manager
 from agent.compaction.summarize import SummarizeCompaction
 from agent.config import Config, load_config
@@ -16,28 +13,8 @@ from agent.memory.in_memory import InMemoryMemory
 from agent.messages import ToolResultPart
 from agent.tools.python import PythonTool
 from agent.usage import Usage
+from config_support import VALID, write_config
 from fakes import EchoAgent, fake_litellm, litellm_reply, litellm_tool_call
-
-VALID: dict[str, Any] = {
-    "memory": {"type": "in_memory"},
-    "models": {
-        "small": {"litellm_model_id": "test/small"},
-        "large": {"litellm_model_id": "test/large", "litellm_params": {"temperature": 0.2}},
-    },
-    "agents": {
-        "helper": {
-            "type": "fakes:EchoAgent",
-            "instructions": "Be brief.",
-            "model_name": "small",
-        }
-    },
-}
-
-
-def write_config(directory: Path, config_data: dict[str, Any]) -> Path:
-    path = directory / "config.json"
-    path.write_text(json.dumps(config_data))
-    return path
 
 
 def test_a_config_without_a_memory_section_is_rejected(tmp_path: Path) -> None:
@@ -177,7 +154,11 @@ def test_an_agent_that_fails_its_startup_check_stops_the_build_naming_the_agent(
     }
     config = load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
 
-    with pytest.raises(ConfigError, match=r"Cannot set up agents\.helper: Cannot load"):
+    with pytest.raises(
+        ConfigError,
+        match=r"Cannot set up agents\.helper "
+        r"\(Caused by ConfigError: Cannot load",
+    ):
         build_session_manager(config)
 
 
@@ -207,7 +188,10 @@ def test_a_memory_that_fails_its_startup_check_stops_the_build_naming_it(tmp_pat
     memory_entry = {"type": "fakes:BrokenSetupMemory"}
     config = load_config(write_config(tmp_path, {**VALID, "memory": memory_entry}))
 
-    with pytest.raises(ConfigError, match=r"Cannot set up memory: no disk"):
+    with pytest.raises(
+        ConfigError,
+        match=r"Cannot set up memory \(Caused by ConfigError: no disk",
+    ):
         build_session_manager(config)
 
 
@@ -261,41 +245,9 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
     assert turn.cost.usd > 0
 
 
-def test_library_settings_from_the_file_are_applied_when_building_the_session_manager(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sample_library, "verbose", False)
-    config_data = {**VALID, "library_settings": {"sample_library": {"verbose": True}}}
-
-    build_session_manager(load_config(write_config(tmp_path, config_data)))
-
-    assert sample_library.verbose is True
-
-
-def test_library_settings_are_applied_before_the_plugins_are_checked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sample_library, "verbose", False)
-    config_data = {
-        **VALID,
-        "memory": {"type": "fakes:SettingReaderMemory"},
-        "library_settings": {"sample_library": {"verbose": True}},
-    }
-    config = load_config(write_config(tmp_path, config_data))
-
-    build_session_manager(config)
-
-    assert config.memory.seen == [True]  # type: ignore[attr-defined]
-
-
-def test_library_settings_default_to_empty(tmp_path: Path) -> None:
-    assert load_config(write_config(tmp_path, VALID)).library_settings == {}
-
-
 @pytest.fixture
-def example_config(monkeypatch: pytest.MonkeyPatch) -> Config:
-    """The example config, with the LiteLLM setting that building a manager sets restored after."""
-    monkeypatch.setattr(litellm, "suppress_debug_info", litellm.suppress_debug_info)
+def example_config() -> Config:
+    """The example config."""
     return load_config(Path(__file__).parent.parent / "config.example.json")
 
 
@@ -408,7 +360,11 @@ def test_a_tool_that_fails_its_startup_check_stops_the_build_naming_the_tool(
     tool_entry = {"type": "python", "path": "tool_samples:no_hint"}
     config = load_config(write_config(tmp_path, {**VALID, "tools": {"bad": tool_entry}}))
 
-    with pytest.raises(ConfigError, match=r"Cannot set up tools\.bad: Invalid 'path'"):
+    with pytest.raises(
+        ConfigError,
+        match=r"Cannot set up tools\.bad "
+        r"\(Caused by ConfigError: Invalid 'path'",
+    ):
         build_session_manager(config)
 
 

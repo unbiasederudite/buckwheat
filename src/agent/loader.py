@@ -26,7 +26,7 @@ def load_object(path: str) -> Any:
     try:
         return resolve_name(path)
     except Exception as error:
-        msg = f"Cannot load {path!r}: {describe_error(error)}"
+        msg = f"Cannot load {path!r} (Caused by {describe_error(error, show_message=True)})"
         raise ConfigError(msg) from error
 
 

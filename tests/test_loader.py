@@ -54,5 +54,8 @@ def test_a_module_that_fails_while_importing_is_a_config_error_with_the_reason(
     (tmp_path / "broken_module.py").write_text(source)
     monkeypatch.syspath_prepend(tmp_path)
 
-    with pytest.raises(ConfigError, match=rf"Cannot load 'broken_module:x': {reason}"):
+    # A syntax error is described with the lines that show where it is, before its name.
+    with pytest.raises(
+        ConfigError, match=rf"(?s)Cannot load 'broken_module:x' \(Caused by .*{reason}"
+    ):
         load_object("broken_module:x")

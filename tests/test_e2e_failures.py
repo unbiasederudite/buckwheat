@@ -11,7 +11,7 @@ import pytest
 
 from agent.exceptions import NotAllowedError, SessionBusyError, TurnFailedError
 from agent.messages import ToolResultPart
-from e2e_support import build_manager, make_config, open_session, tool_agent
+from e2e_support import build_manager, make_config, open_session, tool_agent, wait_until
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
@@ -83,9 +83,12 @@ async def test_litellm_retries_a_failing_call_by_itself_and_only_the_good_attemp
     [
         (text_reply(None), "no text"),
         (text_reply(""), "no text"),
-        (tool_reply(("c1", "add", '{"a": 2,')), "arguments of tool 'add' are not a JSON object"),
-        (tool_reply(("c1", "add", "")), "arguments of tool 'add' are not a JSON object"),
-        (tool_reply(("c1", "add", "[1, 2]")), "arguments of tool 'add' are not a JSON object"),
+        (
+            tool_reply(("c1", "add", '{"a": 2,')),
+            "the arguments of a tool call are not a JSON object",
+        ),
+        (tool_reply(("c1", "add", "")), "the arguments of a tool call are not a JSON object"),
+        (tool_reply(("c1", "add", "[1, 2]")), "the arguments of a tool call are not a JSON object"),
         (Reply(body={"id": "x", "object": "chat.completion", "choices": []}), "IndexError"),
         (text_reply(None, finish="length"), "cut off by the token limit"),
         (text_reply("half an answ", finish="length"), "cut off by the token limit"),
@@ -191,7 +194,7 @@ async def test_a_second_turn_on_a_busy_session_is_refused_while_the_first_finish
     session = await open_session(tmp_path, provider, "plain")
 
     first = asyncio.create_task(session.send_turn("first"))
-    await asyncio.sleep(0.1)
+    await wait_until(lambda: len(provider.requests) == 1)  # its reply is still on the way
     with pytest.raises(SessionBusyError):
         await session.send_turn("second")
     turn = await first
@@ -220,21 +223,49 @@ async def test_two_sessions_run_turns_at_the_same_time_with_their_own_histories_
     assert [m.text for m in await second.history()] == ["from second", "answer"]
 
 
-async def test_a_cancelled_turn_stores_nothing_and_frees_the_session(
+async def test_a_cancelled_turn_is_stored_as_failed_and_frees_the_session(
     tmp_path: Path, scripted: Scripted
 ) -> None:
     provider = scripted(text_reply("never read", delay=0.6), text_reply("after"))
     session = await open_session(tmp_path, provider, "plain")
 
     task = asyncio.create_task(session.send_turn("cancel me"))
-    await asyncio.sleep(0.15)
+    await wait_until(lambda: len(provider.requests) == 1)  # its reply is still on the way
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     turn = await session.send_turn("next")
 
     assert turn.response_messages[0].text == "after"
-    assert len(await session._memory.list_turns(session.session_id)) == 1
+    [cancelled, done] = await session._memory.list_turns(session.session_id)
+    assert (cancelled.error_message, cancelled.spend) == (
+        "CancelledError",
+        {},
+    )  # in flight: not billed
+    assert done.error_message is None
+    assert [m.text for m in await session.history()] == ["next", "after"]
+
+
+async def test_a_cancelled_turn_keeps_the_tokens_of_the_calls_that_finished(
+    tmp_path: Path, scripted: Scripted
+) -> None:
+    call = ("call_1", "add", '{"a": 2, "b": 3}')
+    provider = scripted(
+        tool_reply(call, prompt_tokens=11, completion_tokens=4),
+        text_reply("never read", delay=0.6),
+    )
+    session = await open_session(tmp_path, provider, agents={"assistant": tool_agent(["add"])})
+    task = asyncio.create_task(session.send_turn("Add 2 and 3"))
+    await wait_until(lambda: len(provider.requests) == 2)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    [stored] = await session._memory.list_turns(session.session_id)
+    assert stored.error_message == "CancelledError"
+    assert (stored.usage.input_tokens, stored.usage.output_tokens) == (11, 4)
+    assert await session.history() == []
 
 
 async def test_parallel_nodes_that_call_the_model_from_threads_are_all_counted(

@@ -32,8 +32,5 @@
     "keep_recent_turns": 2
   },
   "max_user_message_chars": 10000,
-  "memory": {"type": "in_memory"},
-  "library_settings": {
-    "litellm": {"suppress_debug_info": true}
-  }
+  "memory": {"type": "in_memory"}
 }

@@ -24,13 +24,13 @@ class Compaction(Plugin):
     _package_name: ClassVar[str] = "agent.compaction"
 
     model_name: str | None = None
-    model_params: dict[str, Any] = Field(default_factory=dict)
+    model_params: dict[str, Any] = Field(default_factory=dict, repr=False)
 
     @abstractmethod
     def should_compact(
         self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
     ) -> bool:
-        """Whether the Session's Turns are to be replaced before the next Turn runs.
+        """Decide whether to replace the Session's Turns before the next Turn runs.
 
         Args:
             turns: All the Session's Turns, oldest first.
@@ -38,6 +38,9 @@ class Compaction(Plugin):
                 unknown.
             context_window: The context window of the Model of the Turn about to run; None if
                 unknown.
+
+        Returns:
+            True if `compact` is to run before the next Turn.
 
         Raises:
             ConfigError: If the plugin needs the window and it is unknown.

@@ -21,6 +21,7 @@ def test_a_turn_survives_a_json_round_trip_with_its_cost(cost: Cost) -> None:
 
 def two_model_turn() -> Turn:
     return Turn(
+        turn_id="t1",
         requested_model_id="openai/gpt-4o-mini",
         user_message=Message(role="user", parts=[TextPart(text="hi")]),
         response_messages=[],

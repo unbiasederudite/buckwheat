@@ -140,7 +140,7 @@ async def test_a_failing_summary_fails_the_turn_leaves_the_history_alone_and_is_
 
     with pytest.raises(
         TurnFailedError,
-        match=r"^CompactionFailedError: Cannot compact history: .*InternalServerError",
+        match=r"^CompactionFailedError: Cannot compact history \(Caused by .*InternalServerError",
     ):
         await session.send_turn(f"third {WORDS}")
     assert await session.history() == before

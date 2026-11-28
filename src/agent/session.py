@@ -1,6 +1,10 @@
 """Sessions: one conversation, with the Turns run in it."""
 
+import asyncio
+import logging
+import time
 from collections.abc import Mapping
+from uuid import uuid4
 
 from agent.agents.base import Agent
 from agent.compaction.base import Compaction
@@ -12,12 +16,15 @@ from agent.exceptions import (
     describe_error,
 )
 from agent.ledger import SpendLedger
+from agent.logs import bind_turn, current_turn_fields, milliseconds_since
 from agent.memory.base import Memory
 from agent.messages import Message, TextPart
 from agent.model import Model
 from agent.tools.base import Tool
 from agent.turn import Turn, completed_messages
 from agent.usage import Usage
+
+logger = logging.getLogger(__name__)
 
 
 class Session:
@@ -26,6 +33,7 @@ class Session:
     def __init__(
         self,
         session_id: str,
+        agent_name: str,
         agent: Agent,
         models: Mapping[str, Model],
         tools: Mapping[str, Tool],
@@ -38,6 +46,7 @@ class Session:
 
         Args:
             session_id: The Session's id.
+            agent_name: The name of the Agent, for the log.
             agent: The Agent that runs the Session's Turns.
             models: The available Models, by name.
             tools: The available Tools, by name.
@@ -46,6 +55,7 @@ class Session:
             max_user_message_chars: The most characters of a user message; no limit if omitted.
         """
         self._session_id = session_id
+        self._agent_name = agent_name
         self._agent = agent
         self._models = models
         self._tools = tools
@@ -115,7 +125,8 @@ class Session:
             NotAllowedError: If the message is blank or longer than the limit, or the Model or a
                 Tool is unknown.
             SessionBusyError: If the Session is already running a Turn.
-            TurnFailedError: If the Agent fails; the failed Turn is stored.
+            TurnFailedError: If the Agent or a compaction fails; the failed Turn is stored.
+            asyncio.CancelledError: If cancelled; a Turn that has started is saved first.
         """
         self._check_message(text)
         model_name = (
@@ -124,32 +135,83 @@ class Session:
         if model_name not in self._models:
             msg = f"Unknown model {model_name!r}"
             raise NotAllowedError(msg)
+        model = self._models[model_name]
         tool_names = self._agent.tool_names if offered_tool_names is None else offered_tool_names
-        tools = self._find_tools(tool_names)
+        for tool_name in tool_names:
+            if tool_name not in self._tools:
+                msg = f"Unknown tool {tool_name!r}"
+                raise NotAllowedError(msg)
+        tools = {tool_name: self._tools[tool_name] for tool_name in tool_names}
         async with self._memory.turn_slot(self.session_id):
-            user_message = Message(role="user", parts=[TextPart(text=text)])
-            history = await self.history()
-            model = self._models[model_name]
-            spend_ledger = SpendLedger()
-            response_messages, error = await self._run(
-                model, history, user_message, tools, spend_ledger
-            )
-            error_message = None if error is None else describe_error(error)
-            turn = Turn(
-                requested_model_id=model.litellm_model_id,
-                offered_tool_names=tool_names,
-                user_message=user_message,
-                response_messages=response_messages,
-                spend=spend_ledger.spend,
-                error_message=error_message,
-            )
+            turn_id = uuid4().hex
+            with bind_turn(self.session_id, turn_id, self._agent_name):
+                return await self._turn(turn_id, text, model, tool_names, tools)
+
+    async def _turn(
+        self,
+        turn_id: str,
+        text: str,
+        model: Model,
+        tool_names: list[str],
+        tools: Mapping[str, Tool],
+    ) -> Turn:
+        started = time.monotonic()
+        turns = await self._memory.list_turns(self.session_id)
+        user_message = Message(role="user", parts=[TextPart(text=text)])
+        spend_ledger = SpendLedger()
+        response_messages, error = await self._run(model, turns, user_message, tools, spend_ledger)
+        turn = Turn(
+            turn_id=turn_id,
+            requested_model_id=model.litellm_model_id,
+            offered_tool_names=tool_names,
+            user_message=user_message,
+            response_messages=response_messages,
+            spend=spend_ledger.spend,
+            error_message=None if error is None else describe_error(error),
+        )
+        await self._save(turn, error, started, spend_ledger)
+        if isinstance(error, asyncio.CancelledError):
+            raise error
+        if error is not None:
+            raise TurnFailedError(describe_error(error)) from error
+        return turn
+
+    async def _save(
+        self,
+        turn: Turn,
+        error: BaseException | None,
+        started: float,
+        spend_ledger: SpendLedger,
+    ) -> None:
+        try:
             await self._memory.add_turn(self.session_id, turn)
             context_tokens = spend_ledger.context_tokens
-            if error is None and context_tokens is not None:
+            if turn.error_message is None and context_tokens is not None:
                 await self._memory.set_context_tokens(self.session_id, context_tokens)
-        if error is not None:
-            raise TurnFailedError(error_message) from error
-        return turn
+            final_error = error  # Saved: the Turn's own error, if any.
+        except BaseException as save_error:
+            final_error = save_error  # A failed save decides how the Turn ended.
+            raise
+        finally:
+            status = "completed" if final_error is None else "failed"
+            if isinstance(final_error, asyncio.CancelledError):
+                status = "cancelled"
+            level = logging.WARNING if status == "failed" else logging.INFO
+            logger.log(
+                level,
+                "turn_finished",
+                extra={
+                    **current_turn_fields(),
+                    "status": status,
+                    "requested_model_id": turn.requested_model_id,
+                    "offered_tool_names": turn.offered_tool_names,
+                    "duration_ms": milliseconds_since(started),
+                    "input_tokens": turn.usage.input_tokens,
+                    "output_tokens": turn.usage.output_tokens,
+                    "cost_usd": turn.cost.usd,
+                },
+                exc_info=final_error,
+            )
 
     def _check_message(self, text: str) -> None:
         if not text.strip():
@@ -160,54 +222,77 @@ class Session:
             msg = f"Cannot send message: {len(text)} characters, the limit is {limit}"
             raise NotAllowedError(msg)
 
-    def _find_tools(self, tool_names: list[str]) -> dict[str, Tool]:
-        tools: dict[str, Tool] = {}
-        for tool_name in tool_names:
-            if tool_name not in self._tools:
-                msg = f"Unknown tool {tool_name!r}"
-                raise NotAllowedError(msg)
-            tools[tool_name] = self._tools[tool_name]
-        return tools
-
     async def _run(
         self,
         model: Model,
-        history: list[Message],
+        turns: list[Turn],
         user_message: Message,
         tools: Mapping[str, Tool],
         spend_ledger: SpendLedger,
-    ) -> tuple[list[Message], Exception | None]:
+    ) -> tuple[list[Message], BaseException | None]:
         try:
-            if self._compaction is not None:
-                history = await self._compact(self._compaction, model, history, spend_ledger)
+            if self._compaction is None:
+                history = completed_messages(turns)
+            else:
+                history = await self._compact(self._compaction, model, turns, spend_ledger)
             spend_ledger.limit_calls(self._agent.max_model_calls)  # The summary is not counted.
             history = [*history, user_message]
             return await self._agent.run(model, history, tools, spend_ledger=spend_ledger), None
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
+            # Returned, not raised: `_turn` stores the failed Turn before the error leaves.
             return [], error
 
     async def _compact(
         self,
         compaction: Compaction,
         model: Model,
-        history: list[Message],
+        turns: list[Turn],
         spend_ledger: SpendLedger,
     ) -> list[Message]:
-        turns = await self._memory.list_turns(self.session_id)
         context_tokens = await self._memory.get_context_tokens(self.session_id)
+        started = time.monotonic()
         try:
             if not compaction.should_compact(
                 turns, context_tokens=context_tokens, context_window=model.get_context_window()
             ):
-                return history
+                return completed_messages(turns)
             compaction_model = (
                 model if compaction.model_name is None else self._models[compaction.model_name]
             ).with_params(compaction.model_params)
             compacted = await compaction.compact(
                 turns, model=compaction_model, spend_ledger=spend_ledger
             )
+            await self._memory.replace_turns(self.session_id, compacted)
+        except asyncio.CancelledError:
+            logger.info(
+                "compaction_finished",
+                extra={
+                    **current_turn_fields(),
+                    "status": "cancelled",
+                    "duration_ms": milliseconds_since(started),
+                },
+            )
+            raise
         except Exception as error:
-            msg = f"Cannot compact history: {describe_error(error)}"
+            logger.warning(
+                "compaction_finished",
+                extra={
+                    **current_turn_fields(),
+                    "status": "failed",
+                    "duration_ms": milliseconds_since(started),
+                },
+                exc_info=error,
+            )
+            msg = f"Cannot compact history (Caused by {describe_error(error)})"
             raise CompactionFailedError(msg) from error
-        await self._memory.replace_turns(self.session_id, compacted)
-        return await self.history()
+        logger.info(
+            "compaction_finished",
+            extra={
+                **current_turn_fields(),
+                "status": "completed",
+                "turns_before": len(turns),
+                "turns_after": len(compacted),
+                "duration_ms": milliseconds_since(started),
+            },
+        )
+        return completed_messages(compacted)

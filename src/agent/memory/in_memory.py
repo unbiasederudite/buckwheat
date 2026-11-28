@@ -73,7 +73,8 @@ class InMemoryMemory(Memory):
     async def turn_slot(self, session_id: str) -> AsyncIterator[None]:
         self._find(session_id)
         if session_id in self._busy_session_ids:
-            raise SessionBusyError(session_id)
+            msg = f"Session {session_id!r} is busy"
+            raise SessionBusyError(msg)
         self._busy_session_ids.add(session_id)
         try:
             yield
@@ -84,4 +85,5 @@ class InMemoryMemory(Memory):
         try:
             return self._sessions[session_id]
         except KeyError:
-            raise SessionNotFoundError(session_id) from None
+            msg = f"Session {session_id!r} not found"
+            raise SessionNotFoundError(msg) from None

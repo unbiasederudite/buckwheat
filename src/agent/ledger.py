@@ -38,7 +38,7 @@ class SpendLedger:
         """Record what one model call spent.
 
         Args:
-            answered_model_id: Name of the model that answered the call.
+            answered_model_id: Id of the model that answered the call.
             spend: The tokens the call consumed and their cost.
         """
         self._entries.append((answered_model_id, spend))

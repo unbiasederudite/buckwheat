@@ -1,6 +1,8 @@
 """The contract every Tool plugin fulfils."""
 
 import asyncio
+import logging
+import time
 from abc import abstractmethod
 from collections.abc import Mapping
 from typing import Any, ClassVar
@@ -8,7 +10,10 @@ from typing import Any, ClassVar
 from pydantic import Field
 
 from agent.exceptions import ToolFailedError
+from agent.logs import current_turn_fields, milliseconds_since
 from agent.plugin import Plugin
+
+logger = logging.getLogger(__name__)
 
 
 class Tool(Plugin):
@@ -35,10 +40,11 @@ class Tool(Plugin):
     def input_schema(self) -> dict[str, Any]:
         """The JSON schema of the tool's arguments."""
 
-    async def call(self, arguments: Mapping[str, Any]) -> str:
+    async def call(self, tool_name: str, arguments: Mapping[str, Any]) -> str:
         """Call the tool, within its timeout, and cut a result that is too long.
 
         Args:
+            tool_name: The name the tool was offered under, for the log.
             arguments: The tool's arguments, by name.
 
         Returns:
@@ -47,19 +53,53 @@ class Tool(Plugin):
         Raises:
             ToolFailedError: If the arguments are invalid, the call fails or it takes longer than
                 the timeout.
+            Exception: Whatever else the tool's plugin raises passes through unchanged.
         """
+        started = time.monotonic()
         timeout = asyncio.timeout(self.timeout)
         try:
-            async with timeout:
-                result = await self._call(arguments)
-        except TimeoutError as error:
-            if not timeout.expired():
-                raise  # The tool's own timeout error, not ours.
-            msg = f"Cannot run tool: timed out after {self.timeout} seconds"
-            raise ToolFailedError(msg) from error
-        if self.max_result_chars is None:
-            return result
-        return cap_text(result, self.max_result_chars)
+            try:
+                async with timeout:
+                    result = await self._call(arguments)
+            except TimeoutError as error:
+                if not timeout.expired():
+                    raise  # The tool's own timeout error, not ours.
+                msg = f"Cannot run tool: timed out after {self.timeout} seconds"
+                raise ToolFailedError(msg) from error
+        except asyncio.CancelledError:
+            logger.debug(
+                "tool_call_finished",
+                extra={
+                    **current_turn_fields(),
+                    "status": "cancelled",
+                    "tool_name": tool_name,
+                    "duration_ms": milliseconds_since(started),
+                },
+            )
+            raise
+        except Exception as error:
+            logger.warning(
+                "tool_call_finished",
+                extra={
+                    **current_turn_fields(),
+                    "status": "failed",
+                    "tool_name": tool_name,
+                    "duration_ms": milliseconds_since(started),
+                },
+                exc_info=error,
+            )
+            raise
+        logger.debug(
+            "tool_call_finished",
+            extra={
+                **current_turn_fields(),
+                "status": "completed",
+                "tool_name": tool_name,
+                "duration_ms": milliseconds_since(started),
+            },
+        )
+        limit = self.max_result_chars
+        return result if limit is None else cap_text(result, limit)
 
     @abstractmethod
     async def _call(self, arguments: Mapping[str, Any]) -> str:

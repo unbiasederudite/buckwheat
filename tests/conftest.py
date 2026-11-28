@@ -1,6 +1,7 @@
 """Test-wide setup: only tests marked `live` may use the internet."""
 
 import ipaddress
+import logging
 import os
 import socket
 from collections.abc import Callable, Iterator
@@ -14,6 +15,8 @@ from scripted_provider import Reply, ScriptedProvider
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 # Also before the import: otherwise LiteLLM loads a .env it finds, hiding a missing variable.
 os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
+# Tests never send traces, whatever the shell says: this name wins over the other tracing ones.
+os.environ["LANGSMITH_TRACING_V2"] = "false"
 
 
 def _check_local(host: object) -> None:
@@ -28,6 +31,11 @@ def _check_local(host: object) -> None:
         raise RuntimeError(msg)
 
 
+def _check_address(address: object) -> None:
+    if isinstance(address, tuple):  # not the path of a local (Unix) socket
+        _check_local(address[0])
+
+
 @pytest.fixture(autouse=True)
 def _no_internet_unless_live(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
@@ -36,18 +44,40 @@ def _no_internet_unless_live(
         return
     real_getaddrinfo = socket.getaddrinfo
     real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    real_sendto = socket.socket.sendto
 
     def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
         _check_local(host)
         return real_getaddrinfo(host, *args, **kwargs)
 
     def connect(self: socket.socket, address: Any) -> None:
-        if isinstance(address, tuple):
-            _check_local(address[0])
+        _check_address(address)
         real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> int:
+        _check_address(address)
+        return real_connect_ex(self, address)
+
+    def sendto(self: socket.socket, data: Any, *args: Any) -> int:
+        _check_address(args[-1])  # the address comes last, after optional flags
+        return real_sendto(self, data, *args)
 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", sendto)
+
+
+@pytest.fixture(autouse=True)
+def _restore_the_agent_logger() -> Iterator[None]:
+    """Undo the logging setup of a test: a logger is shared by the whole process."""
+    logger = logging.getLogger("agent")
+    handlers, level, propagate = list(logger.handlers), logger.level, logger.propagate
+    yield
+    logger.handlers[:] = handlers
+    logger.setLevel(level)
+    logger.propagate = propagate
 
 
 @pytest.fixture
@@ -64,3 +94,37 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Scripted
     yield start
     for provider in started:
         provider.close()
+
+
+@pytest.fixture
+def fake_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key for the calls to a local provider."""
+    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
+
+
+@pytest.fixture
+def serve(
+    fake_api_key: None,
+) -> Iterator[Callable[[Callable[[dict[str, Any]], Reply]], ScriptedProvider]]:
+    """Start a local provider that answers with a function; stopped when the test ends."""
+    servers: list[ScriptedProvider] = []
+
+    def start(responder: Callable[[dict[str, Any]], Reply]) -> ScriptedProvider:
+        servers.append(ScriptedProvider([], responder=responder).start())
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+@pytest.fixture
+def record_debug_logs(caplog: pytest.LogCaptureFixture) -> None:
+    """Let `caplog` see every event of the package."""
+    caplog.set_level(logging.DEBUG, logger="agent")
+
+
+@pytest.fixture(params=["complete", "acomplete"])
+def method(request: pytest.FixtureRequest) -> str:
+    """The Model method under test: the sync one or the async one."""
+    return str(request.param)

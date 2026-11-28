@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 
 def add(a: int, b: int) -> int:
@@ -168,13 +168,49 @@ def repeat(text: str, times: int) -> str:
     return text * times
 
 
+# Set when a sleeping tool starts, for a test that cancels it; such a test clears it first.
+sleeping = threading.Event()
+
+
 async def sleep_async(seconds: float) -> str:
     """Sleep without blocking, then say so."""
+    sleeping.set()
     await asyncio.sleep(seconds)
     return "slept"
 
 
 def sleep_sync(seconds: float) -> str:
     """Sleep, blocking its thread, then say so."""
+    sleeping.set()
     time.sleep(seconds)
     return "slept"
+
+
+def _crash(value: str) -> str:
+    msg = f"the check crashed on {value}"
+    raise RuntimeError(msg)
+
+
+def picky(name: Annotated[str, AfterValidator(_crash)]) -> str:
+    """Take a name whose check crashes."""
+    return name
+
+
+def takes_config(config: str) -> str:
+    """Take a parameter whose name an agent framework keeps for itself."""
+    return config
+
+
+def takes_run_manager(run_manager: str) -> str:
+    """Take a parameter whose name an agent framework keeps for itself."""
+    return run_manager
+
+
+def takes_runtime(runtime: str) -> str:
+    """Take a parameter whose name an agent framework keeps for itself."""
+    return runtime
+
+
+def takes_self(self: str) -> str:
+    """Take a parameter whose name an agent framework keeps for itself."""
+    return self

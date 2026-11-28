@@ -1,13 +1,13 @@
 """The single JSON configuration file."""
 
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 from pydantic import BeforeValidator, Field, SerializeAsAny, ValidationError, model_validator
 
 from agent.agents.base import Agent
 from agent.compaction.base import Compaction
-from agent.exceptions import ConfigError
+from agent.exceptions import ConfigError, describe_error
 from agent.memory.base import Memory
 from agent.model import Model
 from agent.plugin import Plugin
@@ -30,7 +30,6 @@ class Config(StrictModel):
         agents: The Agents, by name.
         compaction: How Sessions shrink their history; none if omitted.
         max_user_message_chars: The most characters of a user message; no limit if omitted.
-        library_settings: Module-level settings of third-party libraries, by module name.
     """
 
     memory: MemoryEntry
@@ -39,7 +38,6 @@ class Config(StrictModel):
     agents: dict[str, AgentEntry]
     compaction: CompactionEntry | None = None
     max_user_message_chars: int | None = Field(default=None, gt=0, strict=True)
-    library_settings: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _names_refer_to_known_models_and_tools(self) -> Self:
@@ -84,7 +82,7 @@ def load_config(path: Path | str) -> Config:
     try:
         config_bytes = path.read_bytes()
     except OSError as error:
-        msg = f"Cannot read config file: {error}"
+        msg = f"Cannot read config file (Caused by {describe_error(error, show_message=True)})"
         raise ConfigError(msg) from error
     try:
         return Config.model_validate_json(config_bytes)

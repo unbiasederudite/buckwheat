@@ -13,6 +13,8 @@ class Turn(StrictModel):
     """One user message and the response it produces.
 
     Attributes:
+        turn_id: The id of the run, which its log events carry; `None` for a Turn that was never
+            run, such as a summary made by a compaction.
         requested_model_id: LiteLLM id of the Model requested.
         offered_tool_names: Names of the Tools offered to the Agent.
         user_message: The user's Message.
@@ -21,6 +23,7 @@ class Turn(StrictModel):
         error_message: What went wrong, if the Turn failed.
     """
 
+    turn_id: str | None
     requested_model_id: str
     offered_tool_names: list[str] = Field(default_factory=list)
     user_message: Message

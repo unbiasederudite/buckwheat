@@ -113,15 +113,15 @@ class Plugin(StrictModel):
             module_name = f"{cls._package_name}.{type_name}"
             try:
                 import_module(module_name)
-            except ModuleNotFoundError as error:
-                if error.name is None or not (
-                    module_name == error.name or module_name.startswith(f"{error.name}.")
-                ):
-                    msg = f"Cannot load type {type_name!r}: {error}"
-                    raise ConfigError(msg) from error
             except Exception as error:
-                msg = f"Cannot load type {type_name!r}: {describe_error(error)}"
-                raise ConfigError(msg) from error
+                # If the plugin's module, or a package above it, is absent, the type is unknown.
+                missing = error.name if isinstance(error, ModuleNotFoundError) else None
+                if not f"{module_name}.".startswith(f"{missing}."):
+                    msg = (
+                        f"Cannot load type {type_name!r} "
+                        f"(Caused by {describe_error(error, show_message=True)})"
+                    )
+                    raise ConfigError(msg) from error
             if type_name not in cls._plugins:
                 msg = f"Unknown type {type_name!r}"
                 raise ConfigError(msg)

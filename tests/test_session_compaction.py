@@ -196,25 +196,25 @@ async def test_a_failure_of_the_compaction_is_labeled_and_keeps_its_cause() -> N
         await session.send_turn("turn 2")
 
     assert str(error.value) == (
-        "CompactionFailedError: Cannot compact history: "
-        "ModelFailedError: Cannot read reply: no text"
+        "CompactionFailedError: Cannot compact history "
+        "(Caused by ModelFailedError: Cannot read reply: no text)"
     )
     failure = error.value.__cause__
     assert isinstance(failure, CompactionFailedError)
     assert isinstance(failure.__cause__, ModelFailedError)
 
 
-async def test_a_failure_of_the_trigger_is_labeled_too() -> None:
-    cause = ConfigError("Missing 'context_window' in the Turn's Model, which LiteLLM does not know")
+async def test_a_failure_of_the_trigger_is_labeled_too(caplog: pytest.LogCaptureFixture) -> None:
+    cause = ConfigError("Missing 'context_window': unknown for the Turn's Model")
     session = await open_session(FakeCompaction(trigger_error=cause))
 
     with pytest.raises(TurnFailedError) as error:
         await session.send_turn("turn 0")
 
     assert str(error.value) == (
-        "CompactionFailedError: Cannot compact history: "
-        "ConfigError: Missing 'context_window' in the Turn's Model, which LiteLLM does not know"
+        "CompactionFailedError: Cannot compact history (Caused by ConfigError)"
     )
+    assert "Missing 'context_window'" in caplog.text
 
 
 async def test_a_session_without_compaction_never_compacts() -> None:
@@ -257,7 +257,10 @@ async def test_a_turn_that_fails_after_a_compaction_leaves_the_context_unknown()
     session = await manager.create_session("helper")
     await send(session, 2)
     failing = FailingAgent(
-        instructions="Be brief.", model_name="small", error=RuntimeError("x"), spent={}
+        instructions="Be brief.",
+        model_name="small",
+        error=RuntimeError("x"),
+        spent={},
     )
     failing_manager = make_manager(failing, memory=memory, compaction=compaction)
     same_session = await failing_manager.get_session(session.session_id)

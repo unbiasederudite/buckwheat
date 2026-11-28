@@ -81,7 +81,7 @@ async def test_a_failing_tool_is_reported_to_the_model_without_leaking_its_messa
     assert turn.error_message is None
     [result] = tool_results(turn)
     assert result.is_error
-    assert result.text == "Cannot run 'tool_samples:leaks_secret': RuntimeError"
+    assert result.text == "ToolFailedError: Cannot run tool (Caused by RuntimeError)"
     assert "hunter2" not in turn.model_dump_json()
     assert turn.response_messages[-1].text.strip()
 
@@ -229,7 +229,9 @@ async def test_two_sessions_run_turns_at_the_same_time_with_separate_spend(tmp_p
     assert (await second.usage()) == turns[1].usage
 
 
-async def test_cancelling_a_turn_frees_the_session_for_the_next_one(tmp_path: Path) -> None:
+async def test_cancelling_a_turn_stores_it_as_failed_and_frees_the_session(
+    tmp_path: Path,
+) -> None:
     session = await open_live_session(tmp_path, "plain")
 
     task = asyncio.create_task(session.send_turn("Reply with the single word: slow."))
@@ -240,7 +242,9 @@ async def test_cancelling_a_turn_frees_the_session_for_the_next_one(tmp_path: Pa
     turn = await session.send_turn("Reply with the single word: pong.")
 
     assert turn.response_messages[0].text.strip()
-    assert len(await session._memory.list_turns(session.session_id)) == 1
+    [cancelled, done] = await session._memory.list_turns(session.session_id)
+    assert cancelled.error_message == "CancelledError"
+    assert done.error_message is None
 
 
 async def test_non_ascii_text_goes_through_a_real_model_and_tool(tmp_path: Path) -> None:

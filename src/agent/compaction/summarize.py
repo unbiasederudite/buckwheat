@@ -39,7 +39,7 @@ class SummarizeCompaction(Compaction):
         self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
     ) -> bool:
         if context_window is None:
-            msg = "Missing 'context_window' in the Turn's Model, which LiteLLM does not know"
+            msg = "Missing 'context_window': unknown for the Turn's Model"
             raise ConfigError(msg)
         if context_tokens is None or context_tokens < self.threshold * context_window:
             return False
@@ -60,6 +60,7 @@ class SummarizeCompaction(Compaction):
         )
         reply = await model.acomplete(self.instructions, [transcript], spend_ledger=spend_ledger)
         summary = Turn(
+            turn_id=None,
             requested_model_id=model.litellm_model_id,
             user_message=Message(
                 role="user",

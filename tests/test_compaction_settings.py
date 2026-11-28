@@ -1,7 +1,6 @@
 """Compaction through the whole stack with many settings: windows, thresholds, models."""
 
 import asyncio
-import random
 from pathlib import Path
 from typing import Any
 
@@ -11,21 +10,13 @@ from agent.exceptions import TurnFailedError
 from agent.session import Session
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
-from fuzz_support import SmartProvider
+from fuzz_support import SmartProvider, provider_for
+
+pytestmark = pytest.mark.usefixtures("fake_api_key")
 
 TURNS = 12
 PLAIN_TEXT = "tell me something about the number {n} please"  # about 12 tokens
 OVERFLOW = "ContextWindowExceededError"
-
-
-@pytest.fixture(autouse=True)
-def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
-
-
-def provider_for(small: int, large: int, **fields: Any) -> SmartProvider:
-    windows = {"gpt-4o-mini": small, "gpt-4o": large}
-    return SmartProvider(windows, SUMMARY_INSTRUCTIONS, random.Random(0), **fields)  # noqa: S311
 
 
 async def open_session(
@@ -155,7 +146,7 @@ async def test_a_threshold_of_one_waits_until_the_context_fills_the_whole_window
 
 
 async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_config(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     provider = provider_for(1000, 1000)
     try:
@@ -172,10 +163,13 @@ async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_c
         config["models"]["small"]["litellm_model_id"] = "openai/a-model-nobody-has-heard-of"
         session = await build_manager(tmp_path, config).create_session("plain")
 
-        with pytest.raises(TurnFailedError, match="Missing 'context_window'") as caught:
+        with pytest.raises(TurnFailedError) as caught:
             await session.send_turn("hello")
 
-        assert "CompactionFailedError" in str(caught.value)
+        assert str(caught.value) == (
+            "CompactionFailedError: Cannot compact history (Caused by ConfigError)"
+        )
+        assert "Missing 'context_window'" in caplog.text  # the reason is in the log's traceback
         assert await session.history() == []
         assert provider.requests == []  # nothing was sent
     finally:
@@ -213,7 +207,9 @@ async def test_a_summarizer_whose_window_cannot_hold_the_old_chat_fails_every_tu
         failures = await chat(session)
 
         assert failures
-        assert all("CompactionFailedError: Cannot compact history: " in f for f in failures)
+        assert all(
+            "CompactionFailedError: Cannot compact history (Caused by " in f for f in failures
+        )
         assert all(OVERFLOW in f for f in failures)
         # the Turns before the first compaction completed; none after it did, and nothing was lost
         done = TURNS - len(failures)
@@ -336,7 +332,7 @@ async def test_a_second_turn_during_a_compaction_is_refused_and_the_first_finish
         provider.close()
 
 
-async def test_a_turn_cancelled_during_its_compaction_changes_nothing_and_the_next_one_works(
+async def test_a_turn_cancelled_during_its_compaction_is_stored_as_failed_and_the_next_one_works(
     tmp_path: Path,
 ) -> None:
     provider = provider_for(300, 300, summary_delay=0.5)
@@ -354,7 +350,9 @@ async def test_a_turn_cancelled_during_its_compaction_changes_nothing_and_the_ne
             await task
 
         assert await session.history() == before
-        assert await session.usage() == usage_before  # known limit: a cancelled Turn is not stored
+        [*_, cancelled] = await session._memory.list_turns(session.session_id)
+        assert (cancelled.error_message, cancelled.spend) == ("CancelledError", {})
+        assert await session.usage() == usage_before  # the summary call in flight was not billed
         provider.summary_delay = 0
         turn = await session.send_turn("a fifth message please")
         assert turn.error_message is None

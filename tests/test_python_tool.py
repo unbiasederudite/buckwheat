@@ -25,7 +25,7 @@ async def test_a_tool_built_from_an_entry_runs_its_function_and_returns_text(
 ) -> None:
     tool = Tool.build_plugin({"type": "python", "path": path})
 
-    assert await tool.call(arguments) == expected
+    assert await tool.call("tool", arguments) == expected
 
 
 @pytest.mark.parametrize(
@@ -77,15 +77,15 @@ async def test_invalid_arguments_are_rejected_before_the_function_runs(
 ) -> None:
     tool = Tool.build_plugin({"type": "python", "path": path})
 
-    with pytest.raises(ToolFailedError, match=rf"Invalid arguments of '{path}'"):
-        await tool.call(arguments)
+    with pytest.raises(ToolFailedError, match="invalid arguments"):
+        await tool.call("tool", arguments)
 
 
 async def test_invalid_arguments_are_named_but_their_values_are_not_echoed() -> None:
     tool = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
 
     with pytest.raises(ToolFailedError, match=r"\bb\b") as raised:
-        await tool.call({"a": 1, "b": "sk-NOT-TO-BE-SHOWN"})
+        await tool.call("tool", {"a": 1, "b": "sk-NOT-TO-BE-SHOWN"})
 
     assert "NOT-TO-BE-SHOWN" not in str(raised.value)
 
@@ -103,16 +103,25 @@ async def test_a_failing_function_or_unserializable_result_names_only_the_error_
     tool = Tool.build_plugin({"type": "python", "path": path})
 
     with pytest.raises(ToolFailedError) as raised:
-        await tool.call({})
+        await tool.call("tool", {})
 
-    assert str(raised.value) == f"Cannot run '{path}': {cause.__name__}"
+    assert str(raised.value) == f"Cannot run tool (Caused by {cause.__name__})"
     assert isinstance(raised.value.__cause__, cause)
+
+
+async def test_an_argument_check_that_crashes_is_a_tool_error_too() -> None:
+    tool = Tool.build_plugin({"type": "python", "path": "tool_samples:picky"})
+
+    with pytest.raises(ToolFailedError) as raised:
+        await tool.call("tool", {"name": "bob"})
+
+    assert str(raised.value) == "Cannot run tool (Caused by RuntimeError)"
 
 
 async def test_a_sync_function_runs_in_a_worker_thread_not_in_the_event_loop() -> None:
     tool = Tool.build_plugin({"type": "python", "path": "tool_samples:thread_name"})
 
-    assert await tool.call({}) != threading.current_thread().name
+    assert await tool.call("tool", {}) != threading.current_thread().name
 
 
 @pytest.mark.parametrize(
@@ -131,12 +140,17 @@ async def test_a_sync_function_runs_in_a_worker_thread_not_in_the_event_loop() -
         ("tool_samples:unsupported_type", r"Invalid 'path': parameter types of .* not supported"),
         (
             "tool_samples:callback_parameter",
-            r"Invalid 'path': .* has a parameter with no JSON schema",
+            r"Invalid 'path': .* has a parameter with no JSON schema "
+            r"\(Caused by .*Cannot generate a JsonSchema for core_schema\.CallableSchema",
         ),
         ("tool_samples:bad_hint", r"Invalid 'path': cannot read the signature or type hints of"),
         ("builtins:max", r"Invalid 'path': cannot read the signature or type hints of"),
         ("tool_samples:private_name", r"parameter '_x' has a reserved name"),
         ("tool_samples:json_name", r"parameter 'json' has a reserved name"),
+        ("tool_samples:takes_config", r"parameter 'config' has a reserved name"),
+        ("tool_samples:takes_run_manager", r"parameter 'run_manager' has a reserved name"),
+        ("tool_samples:takes_runtime", r"parameter 'runtime' has a reserved name"),
+        ("tool_samples:takes_self", r"parameter 'self' has a reserved name"),
         ("tool_samples:SomeClass", r"Invalid 'path': .* must be a function"),
         ("tool_samples:callable_object", r"Invalid 'path': .* must be a function"),
         ("tool_samples:partial_function", r"Invalid 'path': .* must be a function"),
@@ -162,7 +176,7 @@ def timed_tool(name: str, timeout: float | None) -> Tool:
 
 
 async def test_a_call_within_the_timeout_returns_its_result() -> None:
-    assert await timed_tool("sleep_async", 1).call({"seconds": 0.01}) == "slept"
+    assert await timed_tool("sleep_async", 1).call("tool", {"seconds": 0.01}) == "slept"
 
 
 @pytest.mark.parametrize("name", ["sleep_async", "sleep_sync"])
@@ -170,11 +184,11 @@ async def test_a_call_over_the_timeout_fails_with_a_tool_error(name: str) -> Non
     tool = timed_tool(name, 0.05)
 
     with pytest.raises(ToolFailedError, match=r"Cannot run tool: timed out after 0\.05 seconds"):
-        await tool.call({"seconds": 0.3})
+        await tool.call("tool", {"seconds": 0.3})
 
 
 async def test_a_tool_without_a_timeout_may_take_as_long_as_it_needs() -> None:
-    assert await timed_tool("sleep_async", None).call({"seconds": 0.1}) == "slept"
+    assert await timed_tool("sleep_async", None).call("tool", {"seconds": 0.1}) == "slept"
 
 
 def test_a_timeout_of_zero_is_rejected() -> None:

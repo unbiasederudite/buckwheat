@@ -10,6 +10,7 @@ import os
 import random
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,7 +23,6 @@ from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import SmartProvider
 
-STATS: Counter[str] = Counter()
 SEEDS = int(os.environ.get("FUZZ_SEEDS", "12"))
 STEPS = 14
 MARKER_FAILURES = {
@@ -96,9 +96,13 @@ def make_step(rng: random.Random, setup: Setup, step: int) -> tuple[str, str]:
     return filler, kind
 
 
-async def run_seed(tmp_path: Path, seed: int, make_setup) -> None:  # type: ignore[no-untyped-def]
+async def run_seed(
+    tmp_path: Path, seed: int, make_setup: Callable[[random.Random], Setup]
+) -> Counter[str]:
+    """Run one random conversation and count the paths it went through."""
     rng = random.Random(seed)  # noqa: S311
-    setup: Setup = make_setup(rng)
+    setup = make_setup(rng)
+    run = f"{make_setup.__name__} seed {seed}"
     provider = SmartProvider(
         {"gpt-4o-mini": setup.window_small, "gpt-4o": setup.window_large},
         SUMMARY_INSTRUCTIONS,
@@ -134,11 +138,11 @@ async def run_seed(tmp_path: Path, seed: int, make_setup) -> None:  # type: igno
         for step in range(STEPS):
             text, kind = make_step(rng, setup, step)
             model = rng.choice(["small", "large"]) if setup.switch_models else "small"
-            await run_step(session, provider, setup, text, kind, model, f"seed {seed} step {step}")
-        assert provider.problems == [], f"seed {seed}: {provider.problems[:3]}"
+            await run_step(session, provider, setup, text, kind, model, f"{run} step {step}")
+        assert provider.problems == [], f"{run}: {provider.problems[:3]}"
         if make_setup is safe_setup:
-            assert provider.overflows == [], f"seed {seed}: overflow {provider.overflows}"
-        STATS.update(provider.stats)
+            assert provider.overflows == [], f"{run}: overflow {provider.overflows}"
+        return provider.stats
     finally:
         provider.close()
 
@@ -238,7 +242,7 @@ async def run_step(
             *MARKER_FAILURES.values(),
             "ContextWindowExceededError",
             r"\d+ calls made in this Turn, the limit is \d+",
-            "CompactionFailedError: Cannot compact history: ",
+            "CompactionFailedError: Cannot compact history (Caused by ",
         ]
         assert any(re.search(pattern, failure) for pattern in accepted), f"{where}: {failure}"
         assert text not in [m.text for m in history if isinstance(m, Message)], where
@@ -251,26 +255,19 @@ async def run_step(
     assert (turns[-1].error_message is None) == (turn is not None), where
 
 
-@pytest.mark.parametrize("seed", range(SEEDS))
-async def test_safe_configurations_never_overflow_and_keep_every_invariant(
-    tmp_path: Path, seed: int
-) -> None:
-    await run_seed(tmp_path, seed, safe_setup)
-
-
-@pytest.mark.parametrize("seed", range(SEEDS))
-async def test_risky_configurations_fail_cleanly_and_keep_every_invariant(
-    tmp_path: Path, seed: int
-) -> None:
-    await run_seed(tmp_path, seed, risky_setup)
-
-
 @pytest.fixture(autouse=True)
 def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
 
 
-def test_zz_the_random_runs_reached_every_path_they_are_meant_to_check() -> None:
+async def test_random_conversations_keep_every_invariant_and_reach_every_path(
+    tmp_path: Path,
+) -> None:
+    reached: Counter[str] = Counter()
+    for make_setup in (safe_setup, risky_setup):
+        for seed in range(SEEDS):
+            reached.update(await run_seed(tmp_path, seed, make_setup))
+
     for path in (
         "success",
         "failure",
@@ -283,7 +280,7 @@ def test_zz_the_random_runs_reached_every_path_they_are_meant_to_check() -> None
         "withheld",
         "message over the cap",
     ):
-        assert STATS[path] > 0, f"the random runs never reached: {path}"
+        assert reached[path] > 0, f"the random runs never reached: {path}"
 
 
 async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_adds_up(

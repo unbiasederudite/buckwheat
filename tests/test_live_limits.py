@@ -117,7 +117,9 @@ async def test_a_real_model_sees_a_tool_timeout_as_an_error_and_the_turn_finishe
     outcomes = tool_results(turn)
     assert outcomes
     assert all(r.is_error for r in outcomes)
-    assert {r.text for r in outcomes} == {"Cannot run tool: timed out after 0.2 seconds"}
+    assert {r.text for r in outcomes} == {
+        "ToolFailedError: Cannot run tool: timed out after 0.2 seconds"
+    }
     assert "failed" in turn.response_messages[-1].text.lower()
 
 

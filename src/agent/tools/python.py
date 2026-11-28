@@ -9,10 +9,13 @@ from pydantic import BaseModel, PydanticSchemaGenerationError, ValidationError, 
 from pydantic.errors import PydanticInvalidForJsonSchema
 from pydantic_core import to_json
 
-from agent.exceptions import ConfigError, ToolFailedError
+from agent.exceptions import ConfigError, ToolFailedError, describe_error
 from agent.loader import load_function
 from agent.strict import StrictModel
 from agent.tools.base import Tool
+
+# LangChain keeps these for itself: through an agent, a function may never get their values.
+_FRAMEWORK_NAMES = frozenset({"config", "run_manager", "runtime", "self"})
 
 
 @Tool.register_plugin("python")
@@ -57,7 +60,10 @@ class PythonTool(Tool):
         try:
             parsed_arguments = arguments_model.model_validate(arguments)
         except ValidationError as error:
-            msg = f"Invalid arguments of {self.path!r}:\n{error}"
+            msg = f"Cannot run tool: invalid arguments\n{error}"
+            raise ToolFailedError(msg) from error
+        except Exception as error:  # A check of an argument type crashed.
+            msg = f"Cannot run tool (Caused by {describe_error(error)})"
             raise ToolFailedError(msg) from error
         keyword_arguments = {
             parameter_name: getattr(parsed_arguments, parameter_name)
@@ -70,7 +76,7 @@ class PythonTool(Tool):
             return result if isinstance(result, str) else to_json(result).decode()
         except Exception as error:
             # Only the type: the model must not see text that may hold secrets. The cause has it.
-            msg = f"Cannot run {self.path!r}: {type(error).__name__}"
+            msg = f"Cannot run tool (Caused by {describe_error(error)})"
             raise ToolFailedError(msg) from error
 
     def _load_function(self) -> Callable[..., Any]:
@@ -84,7 +90,10 @@ class PythonTool(Tool):
         try:
             return self._build_arguments_model().model_json_schema()
         except PydanticInvalidForJsonSchema as error:
-            msg = f"Invalid 'path': {self.path!r} has a parameter with no JSON schema"
+            msg = (
+                f"Invalid 'path': {self.path!r} has a parameter with no JSON schema "
+                f"(Caused by {describe_error(error, show_message=True)})"
+            )
             raise ConfigError(msg) from error
 
     def _build_arguments_model(self) -> type[BaseModel]:
@@ -94,7 +103,8 @@ class PythonTool(Tool):
             parameters = inspect.signature(function).parameters
         except Exception as error:
             msg = (
-                f"Invalid 'path': cannot read the signature or type hints of {self.path!r}: {error}"
+                f"Invalid 'path': cannot read the signature or type hints of {self.path!r} "
+                f"(Caused by {describe_error(error, show_message=True)})"
             )
             raise ConfigError(msg) from error
         field_definitions: dict[str, Any] = {}
@@ -102,7 +112,11 @@ class PythonTool(Tool):
             if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
                 msg = f"Invalid 'path': parameter {parameter_name!r} must be a named parameter"
                 raise ConfigError(msg)
-            if parameter_name.startswith("_") or hasattr(StrictModel, parameter_name):
+            if (
+                parameter_name.startswith("_")
+                or parameter_name in _FRAMEWORK_NAMES
+                or hasattr(StrictModel, parameter_name)
+            ):
                 msg = f"Invalid 'path': parameter {parameter_name!r} has a reserved name"
                 raise ConfigError(msg)
             if parameter_name not in type_hints:
@@ -113,5 +127,8 @@ class PythonTool(Tool):
         try:
             return create_model(function.__name__, __base__=StrictModel, **field_definitions)
         except PydanticSchemaGenerationError as error:
-            msg = f"Invalid 'path': parameter types of {self.path!r} are not supported: {error}"
+            msg = (
+                f"Invalid 'path': parameter types of {self.path!r} are not supported "
+                f"(Caused by {describe_error(error, show_message=True)})"
+            )
             raise ConfigError(msg) from error

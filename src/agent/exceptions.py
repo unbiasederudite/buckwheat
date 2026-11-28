@@ -1,66 +1,59 @@
 """Errors raised by the package."""
 
 
-class ConfigError(Exception):
+class AgentError(Exception):
+    """The base of our errors."""
+
+
+class ConfigError(AgentError):
     """The configuration is invalid or inconsistent."""
 
 
-class NotAllowedError(Exception):
+class NotAllowedError(AgentError):
     """A request is not allowed: an unknown Agent, Model or Tool, or a bad message."""
 
 
-class SessionNotFoundError(Exception):
+class SessionNotFoundError(AgentError):
     """The requested Session does not exist."""
 
-    def __init__(self, session_id: str) -> None:
-        """Create the error.
 
-        Args:
-            session_id: The id that was not found.
-        """
-        super().__init__(f"Session {session_id!r} not found")
-
-
-class SessionBusyError(Exception):
+class SessionBusyError(AgentError):
     """The Session is already running a Turn."""
 
-    def __init__(self, session_id: str) -> None:
-        """Create the error.
 
-        Args:
-            session_id: The busy Session.
-        """
-        super().__init__(f"Session {session_id!r} is busy")
-
-
-class AgentFailedError(Exception):
+class AgentFailedError(AgentError):
     """An Agent run failed."""
 
 
-class ModelFailedError(Exception):
+class ModelFailedError(AgentError):
     """A model call was refused, or its reply could not be used."""
 
 
-class CompactionFailedError(Exception):
+class CompactionFailedError(AgentError):
     """A Compaction failed to decide or to replace the Turns."""
 
 
-class ToolFailedError(Exception):
+class ToolFailedError(AgentError):
     """A tool call failed."""
 
 
-class TurnFailedError(Exception):
+class TurnFailedError(AgentError):
     """A Turn failed."""
 
 
-def describe_error(error: Exception) -> str:
-    """Describe an error by its class name and message.
+def describe_error(error: BaseException, *, show_message: bool = False) -> str:
+    """Describe an error by its class name and, if it is ours or asked for, its message.
 
     Args:
         error: The error to describe.
+        show_message: Whether to also show the message of an error that is not ours, or of a
+            `ConfigError`.
 
     Returns:
-        `ClassName: message`, or only the class name if the error has no message.
+        `ClassName: message`, or only the class name if the message is empty or not shown.
     """
+    # A foreign message may hold a secret, and so may one a `ConfigError` quotes.
     error_type_name = type(error).__name__
-    return f"{error_type_name}: {error}" if str(error) else error_type_name
+    shown_by_default = isinstance(error, AgentError) and not isinstance(error, ConfigError)
+    message = str(error) if show_message or shown_by_default else ""
+    return f"{error_type_name}: {message}" if message else error_type_name

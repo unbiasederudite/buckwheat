@@ -1,7 +1,5 @@
-import contextlib
 from types import SimpleNamespace
 
-import litellm
 import pytest
 from litellm.types.utils import PromptTokensDetailsWrapper
 from litellm.types.utils import Usage as LiteLLMUsage
@@ -9,7 +7,6 @@ from litellm.types.utils import Usage as LiteLLMUsage
 from agent.cost import Cost
 from agent.exceptions import ModelFailedError
 from agent.ledger import SpendLedger
-from agent.libraries import apply_library_settings
 from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from agent.model import Model
 from agent.spend import Spend
@@ -20,12 +17,6 @@ from fakes import costs, fake_litellm, litellm_reply, litellm_tool_call, usages
 
 def user_message(text: str) -> Message:
     return Message(role="user", parts=[TextPart(text=text)])
-
-
-@pytest.fixture(params=["complete", "acomplete"])
-def method(request: pytest.FixtureRequest) -> str:
-    """The Model method under test: the sync one or the async one."""
-    return str(request.param)
 
 
 async def complete(
@@ -94,28 +85,6 @@ async def test_request_carries_instructions_then_history_and_the_models_litellm_
         }
     ]
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
-
-
-async def test_a_failing_call_does_not_print_litellms_help_banner_when_configured_off(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, method: str
-) -> None:
-    monkeypatch.setattr(litellm, "suppress_debug_info", False)
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    apply_library_settings({"litellm": {"suppress_debug_info": True}})
-    unreachable_model = Model(
-        litellm_model_id="openai/gpt-4o",
-        litellm_params={
-            "api_base": "http://127.0.0.1:9",
-            "num_retries": 0,
-            "timeout": 3,
-        },
-    )
-
-    with contextlib.suppress(Exception):
-        await complete(unreachable_model, method, [user_message("hi")])
-
-    captured = capsys.readouterr()
-    assert "Give Feedback" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize("content", [None, ""], ids=["null", "empty_string"])
@@ -319,13 +288,17 @@ async def test_tool_call_arguments_that_are_not_a_json_object_fail_but_keep_the_
     monkeypatch: pytest.MonkeyPatch, method: str, arguments: str
 ) -> None:
     spend_ledger = SpendLedger()
-    tool_calls = [litellm_tool_call("c1", "add", arguments)]
+    tool_calls = [litellm_tool_call("c1", "MARKER-tool-name", arguments)]
     fake_litellm(monkeypatch, litellm_reply(None, tool_calls=tool_calls))
 
-    with pytest.raises(ModelFailedError, match="Cannot read reply: arguments of tool 'add'"):
+    with pytest.raises(ModelFailedError) as raised:
         await complete(
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
+
+    assert (
+        str(raised.value) == "Cannot read reply: the arguments of a tool call are not a JSON object"
+    )
 
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
 
@@ -419,7 +392,7 @@ async def test_a_reply_that_cannot_be_read_fails_naming_the_error_type_but_keeps
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
 
-    assert str(e.value) == f"Cannot read reply: {error_type}"
+    assert str(e.value) == f"Cannot read reply (Caused by {error_type})"
     assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
 
 
@@ -430,7 +403,7 @@ async def test_a_reply_without_readable_token_counts_fails_with_no_tokens_to_kee
     usage = SimpleNamespace(prompt_tokens=None, completion_tokens=3, prompt_tokens_details=None)
     fake_litellm(monkeypatch, litellm_reply("x", usage=usage))
 
-    with pytest.raises(ModelFailedError, match="Cannot read reply: ValidationError"):
+    with pytest.raises(ModelFailedError, match=r"Cannot read reply \(Caused by ValidationError\)"):
         await complete(
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
@@ -519,7 +492,7 @@ async def test_a_reply_without_usage_fails_naming_the_error_type_with_no_tokens_
     reply.usage = None
     fake_litellm(monkeypatch, reply)
 
-    with pytest.raises(ModelFailedError, match="Cannot read reply: AttributeError"):
+    with pytest.raises(ModelFailedError, match=r"Cannot read reply \(Caused by AttributeError\)"):
         await complete(
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )

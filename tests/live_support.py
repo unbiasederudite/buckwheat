@@ -66,7 +66,6 @@ def live_config(
             for name, path in TOOLS.items()
         },
         "agents": agents or default_agents,
-        "library_settings": {"litellm": {"suppress_debug_info": True}},
         **(limits or {}),
     }
     if compaction is not None:

@@ -72,7 +72,7 @@ async def test_a_failing_tool_call_becomes_an_error_result_the_model_can_read(
     tool_part = response_messages[1].parts[0]
     assert isinstance(tool_part, ToolResultPart)
     assert tool_part.is_error
-    assert "Invalid arguments of 'tool_samples:add'" in tool_part.text
+    assert "invalid arguments" in tool_part.text
     assert response_messages[2].text == "Sorry."
 
 
@@ -96,7 +96,7 @@ async def test_a_script_binding_a_tool_that_is_not_configured_fails_the_run(
     fake_litellm(monkeypatch)
     agent = make_agent("sample_graphs:build_with_unconfigured_tool")
 
-    with pytest.raises(AgentFailedError, match="Tool 'script_only_tool' is not configured"):
+    with pytest.raises(AgentFailedError, match="Unknown tool 'script_only_tool'"):
         await agent.run(MODEL, [USER], tools(), spend_ledger=spend_ledger)
 
 
