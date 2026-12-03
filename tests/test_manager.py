@@ -1,14 +1,16 @@
+"""Tests of the SessionManager."""
+
 import asyncio
 
 import pytest
 
-from agent.exceptions import (
+from buckwheat.exceptions import (
     NotAllowedError,
     SessionBusyError,
     SessionNotFoundError,
 )
-from agent.manager import SessionManager
-from agent.memory.in_memory import InMemoryMemory
+from buckwheat.manager import SessionManager
+from buckwheat.memory.in_memory import InMemoryMemory
 from fakes import HELPER, MODELS, BlockingAgent, ShoutAgent, make_manager
 
 

@@ -5,8 +5,8 @@ import logging
 
 import pytest
 
-from agent.exceptions import ToolFailedError
-from agent.logs import bind_turn
+from buckwheat.exceptions import ToolFailedError
+from buckwheat.logs import bind_turn
 from fakes import TimeoutRaisingTool, cause_name, python_tool
 
 pytestmark = pytest.mark.usefixtures("record_debug_logs")
@@ -32,7 +32,7 @@ async def test_a_call_that_works_is_logged_with_its_tool_status_and_duration(
     assert (found.getMessage(), found.levelno, found.name) == (
         "tool_call_finished",
         logging.DEBUG,
-        "agent.tools.base",
+        "buckwheat.tools.base",
     )
     assert found.tool_name == "sum"  # type: ignore[attr-defined]
     assert (found.status, found.exc_info) == ("completed", None)  # type: ignore[attr-defined]

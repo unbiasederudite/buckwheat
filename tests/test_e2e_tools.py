@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import NotAllowedError
-from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.exceptions import NotAllowedError
+from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from e2e_support import open_session, tool_agent
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 

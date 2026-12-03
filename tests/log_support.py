@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from e2e_support import build_manager, make_config, print_logs, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply

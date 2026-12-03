@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from e2e_support import build_manager, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from live_support import (
@@ -23,7 +23,7 @@ from live_support import (
 
 pytestmark = LIVE
 
-EXAMPLE_CONFIG = json.loads(Path("config.example.json").read_text())
+EXAMPLE_CONFIG = json.loads(Path("examples/quick_start/config.json").read_text())
 
 
 def only_agent(tool_names: list[str]) -> dict[str, Any]:

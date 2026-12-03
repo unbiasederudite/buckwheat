@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agent.logs import TextFormatter
+from buckwheat.logs import TextFormatter
 from e2e_support import build_manager, make_config, print_logs, tool_agent
 from log_support import (
     ANSWER,
@@ -121,7 +121,7 @@ async def test_the_text_format_logs_the_same_events_as_readable_lines(
 
     lines = capsys.readouterr().err.splitlines()
     finished = next(line for line in lines if " turn_finished " in line)
-    assert " INFO agent.session turn_finished " in finished
+    assert " INFO buckwheat.session turn_finished " in finished
     assert 'status="completed"' in finished
     assert not any(" model_call_finished " in line for line in lines)  # DEBUG is below INFO
 

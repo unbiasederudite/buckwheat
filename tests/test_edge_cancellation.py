@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agent.session import Session
+from buckwheat.session import Session
 from e2e_support import build_manager, make_config, tool_agent, wait_until
 from scripted_provider import Reply, ScriptedProvider, text_reply, tool_reply
 from tool_samples import sleeping

@@ -24,7 +24,7 @@ def wrapped_summary(a: int) -> int:
     onto a second line.
 
     The second paragraph is not part of the description.
-    """
+    """  # noqa: D205 -- the wrapped summary is what is tested
     return a
 
 

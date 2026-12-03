@@ -5,10 +5,13 @@ __pycache__/
 .pytest_cache/
 .coverage
 
+# Generated API reference
+site/
+
 # Local secrets
 .env
 .env.*
 !.env.example
 
 # Local configuration
-config.json
+/config.json

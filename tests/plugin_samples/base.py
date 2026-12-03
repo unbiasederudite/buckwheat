@@ -3,7 +3,7 @@
 from abc import abstractmethod
 from typing import ClassVar
 
-from agent.plugin import Plugin
+from buckwheat.plugin import Plugin
 
 
 class Greeter(Plugin):

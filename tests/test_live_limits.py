@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
-from agent.session import Session
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.session import Session
 from e2e_support import SINGLE, TOOL_LOOP
 from fakes import SUMMARY_INSTRUCTIONS
 from live_support import LIVE, PARAMS, open_live_session, tool_results

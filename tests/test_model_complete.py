@@ -1,17 +1,19 @@
+"""Tests of a Model call: the request, the reply and its Spend."""
+
 from types import SimpleNamespace
 
 import pytest
 from litellm.types.utils import PromptTokensDetailsWrapper
 from litellm.types.utils import Usage as LiteLLMUsage
 
-from agent.cost import Cost
-from agent.exceptions import ModelFailedError
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
-from agent.model import Model
-from agent.spend import Spend
-from agent.tools.base import Tool
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.exceptions import ModelFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import Model
+from buckwheat.spend import Spend
+from buckwheat.tools.base import Tool
+from buckwheat.usage import Usage
 from fakes import costs, fake_litellm, litellm_reply, litellm_tool_call, usages
 
 
@@ -33,7 +35,7 @@ async def complete(
 
 
 async def spend_of(model: Model, method: str, history: list[Message]) -> dict[str, Spend]:
-    """What one call of the Model recorded in its ledger, by answering model id."""
+    """Get what one call of the Model recorded in its ledger, by answering model id."""
     spend_ledger = SpendLedger()
     await complete(model, method, history, spend_ledger=spend_ledger)
     return spend_ledger.spend

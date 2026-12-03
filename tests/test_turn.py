@@ -1,10 +1,12 @@
+"""Tests of the Turn: its totals, its JSON form and the completed Messages."""
+
 import pytest
 
-from agent.cost import Cost
-from agent.messages import Message, TextPart
-from agent.spend import Spend
-from agent.turn import Turn, completed_messages
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.messages import Message, TextPart
+from buckwheat.spend import Spend
+from buckwheat.turn import Turn, completed_messages
+from buckwheat.usage import Usage
 from fakes import make_turn
 
 

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.session import Session
 from e2e_support import open_session
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import ScriptedProvider, error_reply, text_reply
@@ -21,7 +22,7 @@ COMPACTION = {
 }
 
 
-async def open_compacting_session(tmp_path: Path, provider: ScriptedProvider):  # type: ignore[no-untyped-def]
+async def open_compacting_session(tmp_path: Path, provider: ScriptedProvider) -> Session:
     return await open_session(tmp_path, provider, "plain", compaction=COMPACTION, context_window=60)
 
 

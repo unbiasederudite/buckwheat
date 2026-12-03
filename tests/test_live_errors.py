@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import (
+from buckwheat.exceptions import (
     NotAllowedError,
     SessionBusyError,
     SessionNotFoundError,
     TurnFailedError,
 )
-from agent.session import Session
+from buckwheat.session import Session
 from e2e_support import SINGLE, build_manager, tool_agent
 from fakes import cause_name
 from live_support import LIVE, PARAMS, live_config, open_live_session, tool_results

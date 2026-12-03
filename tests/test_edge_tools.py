@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import ToolFailedError
-from agent.tools.base import cap_text
+from buckwheat.exceptions import ToolFailedError
+from buckwheat.tools.base import cap_text
 from e2e_support import open_session, tool_agent
 from fakes import TimeoutRaisingTool, python_tool
 from scripted_provider import ScriptedProvider, text_reply, tool_reply

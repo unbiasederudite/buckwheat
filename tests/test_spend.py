@@ -1,6 +1,8 @@
-from agent.cost import Cost
-from agent.spend import Spend
-from agent.usage import Usage
+"""Tests of Spend sums."""
+
+from buckwheat.cost import Cost
+from buckwheat.spend import Spend
+from buckwheat.usage import Usage
 
 
 def test_spends_add_their_usage_and_their_cost() -> None:

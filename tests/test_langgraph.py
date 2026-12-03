@@ -1,3 +1,5 @@
+"""Tests of the `langgraph` Agent plugin."""
+
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -8,13 +10,13 @@ from langchain_core.globals import set_llm_cache
 from litellm.exceptions import AuthenticationError
 from pydantic import ValidationError
 
-from agent.agents.langgraph import LangGraphAgent, ModelChat
-from agent.cost import Cost
-from agent.exceptions import AgentFailedError, ConfigError, ModelFailedError, TurnFailedError
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart
-from agent.model import Model
-from agent.usage import Usage
+from buckwheat.agents.langgraph import LangGraphAgent, ModelChat
+from buckwheat.cost import Cost
+from buckwheat.exceptions import AgentFailedError, ConfigError, ModelFailedError, TurnFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
+from buckwheat.usage import Usage
 from fakes import costs, fake_litellm, litellm_reply, make_manager, usages
 
 UNUSED_MODEL = Model(litellm_model_id="x/y")

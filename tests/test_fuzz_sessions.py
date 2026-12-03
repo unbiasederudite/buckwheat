@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import NotAllowedError, TurnFailedError
-from agent.messages import Message
-from agent.session import Session
+from buckwheat.exceptions import NotAllowedError, TurnFailedError
+from buckwheat.messages import Message
+from buckwheat.session import Session
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import SmartProvider

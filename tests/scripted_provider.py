@@ -44,7 +44,7 @@ def _completion(message: dict[str, Any], finish_reason: str, **fields: Any) -> d
 def text_reply(
     text: str | None, *, delay: float = 0.0, finish: str = "stop", **fields: Any
 ) -> Reply:
-    """A reply with text."""
+    """Make a reply with text."""
     message = {"role": "assistant", "content": text}
     return Reply(body=_completion(message, finish, **fields), delay=delay)
 
@@ -56,7 +56,7 @@ def tool_reply(
     finish: str = "tool_calls",
     **fields: Any,
 ) -> Reply:
-    """A reply that asks for tools; each call is (id, name, arguments as JSON text)."""
+    """Make a reply that asks for tools; each call is (id, name, arguments as JSON text)."""
     tool_calls = [
         {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
         for call_id, name, arguments in calls
@@ -66,7 +66,7 @@ def tool_reply(
 
 
 def error_reply(status: int, message: str = "scripted failure") -> Reply:
-    """An HTTP error in the shape OpenAI uses."""
+    """Make an HTTP error in the shape OpenAI uses."""
     return Reply(
         body={"error": {"message": message, "type": "scripted", "code": None}}, status=status
     )

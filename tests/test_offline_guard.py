@@ -1,3 +1,5 @@
+"""Tests of the guard that keeps tests offline."""
+
 import os
 import socket
 import subprocess

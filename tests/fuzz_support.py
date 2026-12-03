@@ -13,12 +13,12 @@ from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, 
 
 
 def count_tokens(text: str) -> int:
-    """A stand-in tokenizer: four characters to a token."""
+    """Count tokens as a stand-in tokenizer: four characters to a token."""
     return max(1, len(text) // 4)
 
 
 def request_tokens(request: dict[str, Any]) -> int:
-    """What a real provider would count for the request: messages, tool calls and tool schemas."""
+    """Count what a real provider would for a request: messages, tool calls and tool schemas."""
     total = 0
     for message in request["messages"]:
         total += 4 + count_tokens(message.get("content") or "")
@@ -30,7 +30,7 @@ def request_tokens(request: dict[str, Any]) -> int:
 
 
 def wire_problems(request: dict[str, Any]) -> list[str]:
-    """What a strict provider would refuse in the messages of a request."""
+    """List what a strict provider would refuse in the messages of a request."""
     messages = request["messages"]
     roles = [message["role"] for message in messages]
     problems = []

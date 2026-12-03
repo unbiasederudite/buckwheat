@@ -72,7 +72,7 @@ def _no_internet_unless_live(
 @pytest.fixture(autouse=True)
 def _restore_the_agent_logger() -> Iterator[None]:
     """Undo the logging setup of a test: a logger is shared by the whole process."""
-    logger = logging.getLogger("agent")
+    logger = logging.getLogger("buckwheat")
     handlers, level, propagate = list(logger.handlers), logger.level, logger.propagate
     yield
     logger.handlers[:] = handlers
@@ -121,7 +121,7 @@ def serve(
 @pytest.fixture
 def record_debug_logs(caplog: pytest.LogCaptureFixture) -> None:
     """Let `caplog` see every event of the package."""
-    caplog.set_level(logging.DEBUG, logger="agent")
+    caplog.set_level(logging.DEBUG, logger="buckwheat")
 
 
 @pytest.fixture(params=["complete", "acomplete"])

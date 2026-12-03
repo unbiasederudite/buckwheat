@@ -2,15 +2,15 @@
 
 import pytest
 
-from agent.exceptions import (
+from buckwheat.exceptions import (
     CompactionFailedError,
     ConfigError,
     ModelFailedError,
     TurnFailedError,
 )
-from agent.memory.in_memory import InMemoryMemory
-from agent.model import Model
-from agent.session import Session
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.model import Model
+from buckwheat.session import Session
 from fakes import (
     HELPER,
     SUMMARY_COST,

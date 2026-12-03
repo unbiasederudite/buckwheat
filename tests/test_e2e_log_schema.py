@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agent.logs import TextFormatter
+from buckwheat.logs import TextFormatter
 from e2e_support import build_manager, make_config, print_logs, tool_agent
 from log_support import (
     HEAD,
@@ -59,7 +59,7 @@ async def test_every_event_has_its_level_its_fields_and_their_types(
         assert expected <= set(event), event
         assert event["level"] in levels, event
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:.]+Z", event["time"]), event
-        assert event["logger"].startswith("agent."), event
+        assert event["logger"].startswith("buckwheat."), event
         for key, value in event.items():
             if key in NUMBERS:
                 assert type(value) is int, (key, event)  # a bool would not do
@@ -105,7 +105,7 @@ async def test_the_text_format_has_the_same_events_and_fields_as_the_json_format
     for line in lines:
         _, level, logger_name, event, pairs = line.split(" ", 4)
         assert level in {"DEBUG", "INFO", "WARNING"}, line
-        assert logger_name.startswith("agent."), line
+        assert logger_name.startswith("buckwheat."), line
         seen[event] = set(re.findall(r"(?:^| )(\w+)=", pairs))
     calls = {"model_call_finished", "tool_call_finished"}
     assert calls | {"turn_finished"} <= set(seen)

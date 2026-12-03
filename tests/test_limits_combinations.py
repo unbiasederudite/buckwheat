@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import NotAllowedError, TurnFailedError
+from buckwheat.exceptions import NotAllowedError, TurnFailedError
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import provider_for

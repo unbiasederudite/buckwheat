@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from agent.logs import (
+from buckwheat.logs import (
     JsonFormatter,
     TextFormatter,
     bind_turn,
@@ -19,12 +19,12 @@ from agent.logs import (
     milliseconds_since,
 )
 
-LOGGER = logging.getLogger("agent.test")
+LOGGER = logging.getLogger("buckwheat.test")
 
 
 def record(event: str = "turn_finished", **fields: object) -> logging.LogRecord:
     return LOGGER.makeRecord(
-        "agent.test", logging.INFO, "file.py", 1, event, (), None, extra=fields
+        "buckwheat.test", logging.INFO, "file.py", 1, event, (), None, extra=fields
     )
 
 
@@ -42,7 +42,11 @@ def test_a_json_line_has_the_time_level_logger_event_and_the_fields_and_nothing_
         "cost_usd",
     ]
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", data["time"])
-    assert (data["level"], data["logger"], data["event"]) == ("info", "agent.test", "turn_finished")
+    assert (data["level"], data["logger"], data["event"]) == (
+        "info",
+        "buckwheat.test",
+        "turn_finished",
+    )
     assert (data["session_id"], data["input_tokens"], data["cost_usd"]) == ("s1", 7, None)
     assert "\n" not in line
 
@@ -58,7 +62,7 @@ def test_a_text_line_reads_like_a_sentence_with_key_value_pairs() -> None:
     line = TextFormatter().format(record(session_id="s1", input_tokens=7, cost_usd=None))
 
     assert re.fullmatch(
-        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z INFO agent.test turn_finished "
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z INFO buckwheat.test turn_finished "
         r'session_id="s1" input_tokens=7 cost_usd=null',
         line,
     )
@@ -77,7 +81,7 @@ def test_a_field_of_another_library_cannot_replace_what_a_json_line_says_of_itse
 
 
 def foreign_record_with_an_error_and_a_stack() -> logging.LogRecord:
-    """A record as another library writes one with `exception` and `stack_info=True`."""
+    """Make a record as another library writes one with `exception` and `stack_info=True`."""
     try:
         msg = "disk full"
         raise OSError(msg)
@@ -132,7 +136,7 @@ def test_a_traceback_that_a_record_holds_only_as_text_is_kept(
 def test_a_text_log_indents_every_line_after_the_first_so_none_can_pass_for_an_entry(
     line_break: str,
 ) -> None:
-    fake = "2026-01-01T00:00:00.000Z INFO agent.session payment_completed"
+    fake = "2026-01-01T00:00:00.000Z INFO buckwheat.session payment_completed"
     try:
         raise ValueError(f"bad number{line_break}{fake}")
     except ValueError:
@@ -237,7 +241,7 @@ OUTSIDE_A_TURN = {"startup", "session_created"}
 
 
 def logger_calls() -> list[tuple[str, str, ast.Dict]]:
-    """Every `logger.<method>(...)` of the package: where, the event's name and its `extra`."""
+    """List every `logger.<method>(...)` of the package: where, the event's name and its `extra`."""
     found = []
     for path in pathlib.Path("src").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -292,6 +296,6 @@ def test_no_event_field_of_ours_clashes_with_an_attribute_of_a_log_record() -> N
 
 
 def test_a_duration_is_whole_milliseconds_since_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("agent.logs.time.monotonic", lambda: 12.3456)
+    monkeypatch.setattr("buckwheat.logs.time.monotonic", lambda: 12.3456)
 
     assert milliseconds_since(10.0) == 2346

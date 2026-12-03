@@ -7,11 +7,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from agent.bootstrap import build_session_manager
-from agent.config import load_config
-from agent.logs import JsonFormatter
-from agent.manager import SessionManager
-from agent.session import Session
+from buckwheat.bootstrap import build_session_manager
+from buckwheat.config import load_config
+from buckwheat.logs import JsonFormatter
+from buckwheat.manager import SessionManager
+from buckwheat.session import Session
 from scripted_provider import ScriptedProvider
 
 TOOLS = {
@@ -25,15 +25,15 @@ TOOLS = {
     "sleep_async": "tool_samples:sleep_async",
     "sleep_sync": "tool_samples:sleep_sync",
 }
-TOOL_LOOP = "examples.simple_agent:build_graph"
+TOOL_LOOP = "examples.quick_start.simple_agent:build_graph"
 SINGLE = "sample_graphs:build_single"
 
 
 def print_logs(level: str = "DEBUG", formatter: logging.Formatter | None = None) -> None:
-    """Print our events to stderr, as an application would; JSON lines unless told otherwise."""
+    """Print the package's events to stderr, as an application would; as JSON lines by default."""
     handler = logging.StreamHandler()
     handler.setFormatter(formatter or JsonFormatter())
-    logger = logging.getLogger("agent")
+    logger = logging.getLogger("buckwheat")
     logger.addHandler(handler)
     logger.setLevel(level)
 
@@ -43,7 +43,7 @@ def tool_agent(
     entrypoint: str = TOOL_LOOP,
     model_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The config entry of a LangGraph Agent that may use the named Tools."""
+    """Make the config entry of a LangGraph Agent that may use the named Tools."""
     return {
         "type": "langgraph",
         "instructions": "Use the tools when they help.",
@@ -64,7 +64,7 @@ def make_config(
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """A config with two models, all the test tools and the given Agents (or two default ones)."""
+    """Make a config with two models, the test tools and the given or two default Agents."""
     litellm_params = {"api_base": provider.url, "num_retries": 0, "timeout": 10, **(params or {})}
     default_agents = {
         "assistant": tool_agent(["add", "greet"]),
@@ -128,7 +128,7 @@ async def open_session(
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
 ) -> Session:
-    """A new Session of the named Agent in a manager built from a config for the provider."""
+    """Create a Session of the named Agent in a manager built from a config for the provider."""
     config = make_config(
         provider,
         params=params,

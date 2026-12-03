@@ -5,9 +5,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
-from agent.config import load_config
-from agent.exceptions import ConfigError
+from buckwheat import Config
+from buckwheat.config import load_config
+from buckwheat.exceptions import ConfigError
 
 BASE: dict[str, Any] = {
     "memory": {"type": "in_memory"},
@@ -117,7 +119,13 @@ def test_a_misspelled_setting_is_rejected_by_name(tmp_path: Path, where: str, fi
 # --- a value that is not a name is never repeated in an error ---
 
 MARKER = "ZZ-MARKER-ZZ"
-EXAMPLE = json.loads((Path(__file__).parent.parent / "config.example.json").read_text())
+# The example with the settings it leaves out added, so that every setting is checked.
+EXAMPLE = json.loads(
+    (Path(__file__).parent.parent / "examples" / "quick_start" / "config.json").read_text()
+)
+EXAMPLE["max_user_message_chars"] = 10000
+EXAMPLE["models"]["gpt-4o-mini"]["context_window"] = 128000
+EXAMPLE["tools"]["current_time"].update(timeout=10, max_result_chars=1000)
 # The keys whose value is the name of something: an error repeats it so that a typo can be seen.
 NAMED = {"type", "path", "entrypoint", "model_name", "tool_names"}
 
@@ -134,6 +142,20 @@ def leaf_paths(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
     return [path]
 
 
+def test_the_checked_config_sets_every_setting() -> None:
+    config = Config.model_validate(EXAMPLE)
+    parts: list[BaseModel] = [config, *config.models.values(), *config.plugins().values()]
+
+    unset = {
+        f"{type(part).__name__}.{name}"
+        for part in parts
+        for name in type(part).model_fields
+        if name not in part.model_fields_set
+    }
+
+    assert unset == set()
+
+
 def planted(path: tuple[Any, ...], value: object) -> dict[str, Any]:
     config: dict[str, Any] = json.loads(json.dumps(EXAMPLE))
     node: Any = config
@@ -148,7 +170,7 @@ def planted(path: tuple[Any, ...], value: object) -> dict[str, Any]:
 def test_a_bad_value_is_never_repeated_unless_it_is_a_name(
     tmp_path: Path, path: tuple[Any, ...], value: object
 ) -> None:
-    from agent.bootstrap import build_session_manager
+    from buckwheat.bootstrap import build_session_manager
 
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(planted(path, value)))

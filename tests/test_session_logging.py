@@ -6,16 +6,16 @@ import logging
 import pytest
 from pydantic import ConfigDict, Field
 
-from agent.cost import Cost
-from agent.exceptions import TurnFailedError
-from agent.ledger import SpendLedger
-from agent.logs import JsonFormatter, TextFormatter
-from agent.memory.in_memory import InMemoryMemory
-from agent.model import Model
-from agent.session import Session
-from agent.spend import Spend
-from agent.turn import Turn
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.logs import JsonFormatter, TextFormatter
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.model import Model
+from buckwheat.session import Session
+from buckwheat.spend import Spend
+from buckwheat.turn import Turn
+from buckwheat.usage import Usage
 from e2e_support import print_logs
 from fakes import (
     FAKE_COST,
@@ -66,7 +66,7 @@ async def test_a_completed_turn_logs_one_event_when_it_ends(
 
     [finished] = caplog.records
     assert finished.getMessage() == "turn_finished"
-    assert (finished.levelno, finished.name) == (logging.INFO, "agent.session")
+    assert (finished.levelno, finished.name) == (logging.INFO, "buckwheat.session")
     assert finished.status == "completed"  # type: ignore[attr-defined]
     assert finished.requested_model_id == "test/small"  # type: ignore[attr-defined]
     assert finished.input_tokens == FAKE_USAGE.input_tokens  # type: ignore[attr-defined]
@@ -173,7 +173,7 @@ async def test_a_cancelled_turn_is_logged_as_cancelled(caplog: pytest.LogCapture
 async def test_no_chat_text_is_logged_even_at_debug_not_even_by_a_compaction(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.DEBUG, logger="agent")
+    caplog.set_level(logging.DEBUG, logger="buckwheat")
     compaction = FakeCompaction(after_turns=1, keep=1, summary_text="THE SUMMARY")
     session = await make_session(compaction=compaction)
 
@@ -249,7 +249,7 @@ async def test_a_compaction_is_logged_with_the_turns_before_and_after(
     await session.send_turn("turn 3")
 
     done = events(caplog)["compaction_finished"]
-    assert (done.levelno, done.name) == (logging.INFO, "agent.session")
+    assert (done.levelno, done.name) == (logging.INFO, "buckwheat.session")
     assert done.status == "completed"  # type: ignore[attr-defined]
     assert (done.turns_before, done.turns_after) == (3, 2)  # type: ignore[attr-defined]
     dropped = ("context_tokens", "context_window", "requested_model_id")

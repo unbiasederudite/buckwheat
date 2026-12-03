@@ -1,10 +1,12 @@
+"""Tests of the Agent base: running an Agent and building one from its entry."""
+
 import pytest
 from pydantic import ValidationError
 
-from agent.agents.base import Agent
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart
-from agent.model import Model
+from buckwheat.agents.base import Agent
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
 from fakes import EchoAgent, RecordingAgent
 
 

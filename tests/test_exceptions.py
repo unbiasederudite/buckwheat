@@ -1,4 +1,4 @@
-"""Our errors, and the words that may describe one."""
+"""Tests of the package's errors and the words that may describe one."""
 
 import ast
 import asyncio
@@ -6,8 +6,8 @@ import pathlib
 
 import pytest
 
-from agent import exceptions
-from agent.exceptions import (
+from buckwheat import exceptions
+from buckwheat.exceptions import (
     AgentError,
     AgentFailedError,
     ConfigError,

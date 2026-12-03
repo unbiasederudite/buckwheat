@@ -8,9 +8,9 @@ from typing import Any
 import litellm
 import pytest
 
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart
-from agent.model import Model
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
 from fakes import cause_name, fake_litellm, litellm_reply
 
 pytestmark = pytest.mark.usefixtures("record_debug_logs")
@@ -49,7 +49,7 @@ async def test_a_call_is_logged_with_its_models_tokens_cost_and_finish_reason(
     assert (found.getMessage(), found.levelno, found.name) == (
         "model_call_finished",
         logging.DEBUG,
-        "agent.model",
+        "buckwheat.model",
     )
     assert found.status == "completed"  # type: ignore[attr-defined]
     assert found.requested_model_id == "openai/gpt-4o"  # type: ignore[attr-defined]

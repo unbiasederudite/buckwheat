@@ -1,7 +1,9 @@
+"""Tests of Cost sums and validation."""
+
 import pytest
 from pydantic import ValidationError
 
-from agent.cost import Cost
+from buckwheat.cost import Cost
 
 
 def test_known_costs_add() -> None:

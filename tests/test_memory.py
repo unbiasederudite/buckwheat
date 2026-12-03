@@ -4,9 +4,9 @@ from collections.abc import Callable
 
 import pytest
 
-from agent.exceptions import SessionBusyError, SessionNotFoundError
-from agent.memory.base import Memory
-from agent.memory.in_memory import InMemoryMemory
+from buckwheat.exceptions import SessionBusyError, SessionNotFoundError
+from buckwheat.memory.base import Memory
+from buckwheat.memory.in_memory import InMemoryMemory
 from fakes import make_turn
 
 

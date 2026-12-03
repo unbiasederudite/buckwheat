@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from agent.agents.langgraph import LangGraphAgent
-from agent.bootstrap import build_session_manager
-from agent.config import load_config
-from agent.exceptions import TurnFailedError
-from agent.manager import SessionManager
-from agent.messages import ToolResultPart
-from agent.model import Model
-from agent.tools.base import Tool
+from buckwheat.agents.langgraph import LangGraphAgent
+from buckwheat.bootstrap import build_session_manager
+from buckwheat.config import load_config
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.manager import SessionManager
+from buckwheat.messages import ToolResultPart
+from buckwheat.model import Model
+from buckwheat.tools.base import Tool
 from fakes import make_manager
 from live_support import LIVE
 
@@ -101,11 +101,11 @@ async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:
     agent = LangGraphAgent(
         instructions="Answer briefly. Always use the current_time tool for the time.",
         model_name="live",
-        entrypoint="examples.simple_agent:build_graph",
+        entrypoint="examples.quick_start.simple_agent:build_graph",
         tool_names=["current_time"],
     )
     models = {"live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)}
-    path = "examples.tools:current_time"
+    path = "examples.quick_start.tools:current_time"
     tools = {"current_time": Tool.build_plugin({"type": "python", "path": path})}
     session = await make_manager(agent, models=models, tools=tools).create_session("helper")
 

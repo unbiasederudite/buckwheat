@@ -13,7 +13,7 @@ Graph = CompiledStateGraph[Any, Any, Any, Any]
 
 
 def build_single(llm: BaseChatModel) -> Graph:
-    """One node that sends the conversation to the chat model."""
+    """Build one node that sends the conversation to the chat model."""
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
         return {"messages": [await llm.ainvoke(state["messages"])]}
@@ -26,7 +26,7 @@ def build_single(llm: BaseChatModel) -> Graph:
 
 
 def build_runaway(llm: BaseChatModel) -> Graph:
-    """One node that asks the chat model and then always runs again: a loop that never ends."""
+    """Build one node that asks the chat model and always runs again: a loop that never ends."""
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
         return {"messages": [await llm.ainvoke(state["messages"])]}
@@ -39,7 +39,7 @@ def build_runaway(llm: BaseChatModel) -> Graph:
 
 
 def build_single_sync(llm: BaseChatModel) -> Graph:
-    """One node written the way most LangGraph examples are: a plain function that calls invoke."""
+    """Build one node written like most LangGraph examples: a plain function that calls invoke."""
 
     def call_model(state: MessagesState) -> dict[str, list[Any]]:
         return {"messages": [llm.invoke(state["messages"])]}
@@ -52,7 +52,7 @@ def build_single_sync(llm: BaseChatModel) -> Graph:
 
 
 def build_parallel_sync(llm: BaseChatModel) -> Graph:
-    """Two plain functions that run side by side, each calling the chat model with invoke."""
+    """Build two plain functions that run side by side, each calling the chat model with invoke."""
 
     def ask(state: MessagesState) -> dict[str, list[Any]]:
         return {"messages": [llm.invoke(state["messages"])]}
@@ -68,7 +68,7 @@ def build_parallel_sync(llm: BaseChatModel) -> Graph:
 
 
 def build_two_steps(llm: BaseChatModel) -> Graph:
-    """A node that reasons and a node that answers, each with its own system message."""
+    """Build a node that reasons and a node that answers, each with its own system message."""
 
     def make_node(task: str) -> Any:
         async def call_model(state: MessagesState) -> dict[str, list[Any]]:
@@ -86,7 +86,7 @@ def build_two_steps(llm: BaseChatModel) -> Graph:
 
 
 def build_silent(llm: BaseChatModel) -> Graph:
-    """One node that adds no message."""
+    """Build one node that adds no message."""
 
     def nothing(state: MessagesState) -> dict[str, list[AIMessage]]:
         return {"messages": []}
@@ -99,7 +99,7 @@ def build_silent(llm: BaseChatModel) -> Graph:
 
 
 def build_calls_but_adds_nothing(llm: BaseChatModel) -> Graph:
-    """One node that calls the chat model and then adds no message."""
+    """Build one node that calls the chat model and then adds no message."""
 
     async def call_and_drop(state: MessagesState) -> dict[str, list[AIMessage]]:
         await llm.ainvoke(state["messages"])
@@ -113,7 +113,7 @@ def build_calls_but_adds_nothing(llm: BaseChatModel) -> Graph:
 
 
 def build_fails_after_a_call(llm: BaseChatModel) -> Graph:
-    """A node that calls the chat model, then a node that raises."""
+    """Build a node that calls the chat model, then a node that raises."""
 
     async def first(state: MessagesState) -> dict[str, list[Any]]:
         return {"messages": [await llm.ainvoke(state["messages"])]}
@@ -132,13 +132,13 @@ def build_fails_after_a_call(llm: BaseChatModel) -> Graph:
 
 
 def build_raises(llm: BaseChatModel) -> Graph:
-    """A factory whose own code fails before it returns a graph."""
+    """Raise from the builder's own code, before it returns a graph."""
     msg = "script bug"
     raise ValueError(msg)
 
 
 def build_not_a_graph(llm: BaseChatModel) -> int:
-    """Not a graph."""
+    """Build something that is not a graph."""
     return 42
 
 
@@ -146,7 +146,7 @@ NOT_CALLABLE = 42
 
 
 def build_trimming(llm: BaseChatModel) -> Graph:
-    """One node that removes the first input message, then replies."""
+    """Build one node that removes the first input message, then replies."""
 
     def trim_and_reply(state: MessagesState) -> dict[str, list[Any]]:
         first = state["messages"][0]
@@ -160,7 +160,7 @@ def build_trimming(llm: BaseChatModel) -> Graph:
 
 
 def build_reply_with_a_guessable_id(llm: BaseChatModel) -> Graph:
-    """One node that replies with a message whose id looks like an input id."""
+    """Build one node that replies with a message whose id looks like an input id."""
 
     def reply(state: MessagesState) -> dict[str, list[AIMessage]]:
         return {"messages": [AIMessage(content="the reply", id="history-0")]}
@@ -178,7 +178,7 @@ class QuestionAnswerState(TypedDict):
 
 
 def build_without_messages(llm: BaseChatModel) -> Graph:
-    """One node over a state that has no `messages` list."""
+    """Build one node over a state that has no `messages` list."""
 
     def answer(state: QuestionAnswerState) -> dict[str, str]:
         return {"answer": "42"}
@@ -191,7 +191,7 @@ def build_without_messages(llm: BaseChatModel) -> Graph:
 
 
 def build_with_tools(llm: BaseChatModel, tools: list[BaseTool]) -> Graph:
-    """The usual tool loop: the model answers or asks for tools, the tools run, and it goes on."""
+    """Build the usual tool loop: the model answers or asks for tools, which run, and it goes on."""
     model = llm.bind_tools(tools)
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
@@ -209,17 +209,17 @@ def build_with_tools(llm: BaseChatModel, tools: list[BaseTool]) -> Graph:
 def build_with_tools_after_an_option(
     llm: BaseChatModel, verbose: bool = False, tools: list[BaseTool] | None = None
 ) -> Graph:
-    """The tool loop, written with `tools` as the third parameter."""
+    """Build the tool loop, written with `tools` as the third parameter."""
     return build_with_tools(llm, tools or [])
 
 
 def build_without_parameters() -> Graph:
-    """A factory that cannot take the chat model."""
+    """Take no parameters, so the chat model cannot be passed."""
     return build_single(None)  # type: ignore[arg-type]
 
 
 def build_with_two_required_options(llm: BaseChatModel, first: int, second: int) -> Graph:
-    """A factory with parameters nobody fills in."""
+    """Take more required parameters than anybody fills in."""
     return build_single(llm)
 
 
@@ -230,7 +230,7 @@ def script_only_tool(text: str) -> str:
 
 
 def build_with_unconfigured_tool(llm: BaseChatModel) -> Graph:
-    """A graph whose model is bound to a tool that is not configured."""
+    """Build a graph whose model is bound to a tool that is not configured."""
     model = llm.bind_tools([script_only_tool])
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
@@ -244,7 +244,7 @@ def build_with_unconfigured_tool(llm: BaseChatModel) -> Graph:
 
 
 def build_reports_the_last_tool_status(llm: BaseChatModel) -> Graph:
-    """One node that answers with the status of the last message, which is a tool message."""
+    """Build one node that answers with the status of the last message, which is a tool message."""
 
     def report(state: MessagesState) -> dict[str, list[Any]]:
         last = state["messages"][-1]
@@ -259,7 +259,7 @@ def build_reports_the_last_tool_status(llm: BaseChatModel) -> Graph:
 
 
 def build_with_an_option(llm: BaseChatModel, verbose: bool = False) -> Graph:
-    """A graph builder whose second parameter is an option, not the tools."""
+    """Build a graph with a second parameter that is an option, not the tools."""
     if verbose is not False:
         msg = "verbose must keep its default"
         raise TypeError(msg)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from e2e_support import open_session, tool_agent
 from scripted_provider import ScriptedProvider, error_reply, text_reply, tool_reply
 

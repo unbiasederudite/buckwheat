@@ -1,10 +1,12 @@
+"""Tests of the cost of a Turn and of a Session."""
+
 import pytest
 
-from agent.cost import Cost
-from agent.exceptions import AgentFailedError, SessionNotFoundError, TurnFailedError
-from agent.memory.in_memory import InMemoryMemory
-from agent.spend import Spend
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.exceptions import AgentFailedError, SessionNotFoundError, TurnFailedError
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.spend import Spend
+from buckwheat.usage import Usage
 from fakes import (
     FAKE_COST,
     HELPER,

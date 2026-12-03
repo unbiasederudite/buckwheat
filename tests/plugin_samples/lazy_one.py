@@ -1,3 +1,5 @@
+"""A sample plugin module that registers its plugin when imported."""
+
 from plugin_samples.base import Greeter
 
 

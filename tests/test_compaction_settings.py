@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
-from agent.session import Session
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.session import Session
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import SmartProvider, provider_for

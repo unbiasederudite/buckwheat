@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agent.session import Session
+from buckwheat.session import Session
 from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import ScriptedProvider, text_reply, tool_reply

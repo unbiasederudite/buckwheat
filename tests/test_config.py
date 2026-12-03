@@ -1,3 +1,5 @@
+"""Tests of loading a configuration and building a SessionManager from it."""
+
 import os
 from datetime import datetime
 from pathlib import Path
@@ -5,14 +7,14 @@ from typing import Any
 
 import pytest
 
-from agent.bootstrap import build_session_manager
-from agent.compaction.summarize import SummarizeCompaction
-from agent.config import Config, load_config
-from agent.exceptions import ConfigError
-from agent.memory.in_memory import InMemoryMemory
-from agent.messages import ToolResultPart
-from agent.tools.python import PythonTool
-from agent.usage import Usage
+from buckwheat.bootstrap import build_session_manager
+from buckwheat.compaction.summarize import SummarizeCompaction
+from buckwheat.config import Config, load_config
+from buckwheat.exceptions import ConfigError
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.messages import ToolResultPart
+from buckwheat.tools.python import PythonTool
+from buckwheat.usage import Usage
 from config_support import VALID, write_config
 from fakes import EchoAgent, fake_litellm, litellm_reply, litellm_tool_call
 
@@ -150,7 +152,7 @@ def test_an_agent_that_fails_its_startup_check_stops_the_build_naming_the_agent(
     agent_entry = {
         **VALID["agents"]["helper"],
         "type": "langgraph",
-        "entrypoint": "examples.simple_agent:nowhere",
+        "entrypoint": "examples.quick_start.simple_agent:nowhere",
     }
     config = load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
 
@@ -248,7 +250,7 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
 @pytest.fixture
 def example_config() -> Config:
     """The example config."""
-    return load_config(Path(__file__).parent.parent / "config.example.json")
+    return load_config(Path(__file__).parent.parent / "examples" / "quick_start" / "config.json")
 
 
 async def test_the_example_config_file_builds_a_working_session_manager(

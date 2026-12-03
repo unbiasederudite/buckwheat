@@ -1,12 +1,14 @@
+"""Tests that value objects cannot be changed."""
+
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from agent.cost import Cost
-from agent.messages import Message, TextPart
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.messages import Message, TextPart
+from buckwheat.usage import Usage
 from fakes import EchoAgent, make_turn
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])

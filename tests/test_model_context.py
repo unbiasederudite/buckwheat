@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from agent.model import Model
+from buckwheat.model import Model
 
 
 def test_a_model_litellm_knows_has_its_context_window() -> None:

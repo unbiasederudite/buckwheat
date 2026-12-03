@@ -1,7 +1,9 @@
+"""Tests of Usage sums and validation."""
+
 import pytest
 from pydantic import ValidationError
 
-from agent.usage import Usage
+from buckwheat.usage import Usage
 
 
 def test_usages_add_their_input_and_output_tokens() -> None:

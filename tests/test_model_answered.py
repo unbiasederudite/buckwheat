@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from agent.agents.langgraph import LangGraphAgent
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart
-from agent.model import Model
-from agent.usage import Usage
+from buckwheat.agents.langgraph import LangGraphAgent
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
+from buckwheat.usage import Usage
 from fakes import make_manager
 
 OMITTED = object()

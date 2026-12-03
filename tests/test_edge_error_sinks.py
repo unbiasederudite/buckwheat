@@ -6,10 +6,10 @@ from typing import Any
 
 import pytest
 
-from agent.compaction.summarize import SummarizeCompaction
-from agent.exceptions import TurnFailedError
-from agent.model import Model
-from agent.plugin import Plugin
+from buckwheat.compaction.summarize import SummarizeCompaction
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.model import Model
+from buckwheat.plugin import Plugin
 from e2e_support import build_manager, make_config, print_logs, tool_agent
 from fakes import FailingAgent, make_manager
 from log_support import (

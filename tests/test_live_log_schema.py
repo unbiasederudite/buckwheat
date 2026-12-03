@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from e2e_support import print_logs, tool_agent
 from live_support import LIVE, PARAMS, live_config, open_config_session
 from log_support import HEAD, OPTIONAL, SCHEMA, TURN_FIELDS, kind

@@ -1,10 +1,12 @@
+"""Tests of the `python` Tool plugin."""
+
 import threading
 
 import pytest
 from pydantic_core import PydanticSerializationError
 
-from agent.exceptions import ConfigError, ToolFailedError
-from agent.tools.base import Tool
+from buckwheat.exceptions import ConfigError, ToolFailedError
+from buckwheat.tools.base import Tool
 
 
 @pytest.mark.parametrize(

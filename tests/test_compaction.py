@@ -1,13 +1,15 @@
+"""Tests of the `summarize` Compaction: its trigger and its summary."""
+
 import pytest
 from pydantic import ValidationError
 
-from agent.compaction.base import Compaction
-from agent.compaction.summarize import SummarizeCompaction
-from agent.exceptions import ConfigError, ModelFailedError
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
-from agent.model import Model
-from agent.turn import Turn
+from buckwheat.compaction.base import Compaction
+from buckwheat.compaction.summarize import SummarizeCompaction
+from buckwheat.exceptions import ConfigError, ModelFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import Model
+from buckwheat.turn import Turn
 from fakes import fake_litellm, litellm_reply, make_turn, usages
 
 WORDS = " ".join(["word"] * 15)

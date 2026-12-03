@@ -7,17 +7,17 @@ from typing import Any
 
 import pytest
 
-from agent.bootstrap import build_session_manager
-from agent.config import load_config
-from agent.exceptions import ConfigError, TurnFailedError
-from agent.turn import Turn
+from buckwheat.bootstrap import build_session_manager
+from buckwheat.config import load_config
+from buckwheat.exceptions import ConfigError, TurnFailedError
+from buckwheat.turn import Turn
 from e2e_support import SINGLE
 from fakes import SUMMARY_INSTRUCTIONS
 from live_support import LIVE, example_config, open_config_session, tool_calls
 
 pytestmark = LIVE
 
-EXAMPLE = Path(__file__).parent.parent / "config.example.json"
+EXAMPLE = Path(__file__).parent.parent / "examples" / "quick_start" / "config.json"
 SECRET = "sk-secret-123"  # noqa: S105
 
 
@@ -255,7 +255,7 @@ BAD_CONFIGS = [
             tools={
                 "current_time": {
                     "type": "python",
-                    "path": "examples.tools:current_time",
+                    "path": "examples.quick_start.tools:current_time",
                     "timeout": 0,
                 }
             }
@@ -264,7 +264,9 @@ BAD_CONFIGS = [
     ),
     (
         "tool bad path",
-        bad(tools={"current_time": {"type": "python", "path": "examples.tools:nothing"}}),
+        bad(
+            tools={"current_time": {"type": "python", "path": "examples.quick_start.tools:nothing"}}
+        ),
         "nothing",
     ),
     (

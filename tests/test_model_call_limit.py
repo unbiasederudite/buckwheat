@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from agent.agents.base import Agent
-from agent.cost import Cost
-from agent.exceptions import ModelFailedError, TurnFailedError
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart
-from agent.model import Model
-from agent.spend import Spend
-from agent.usage import Usage
+from buckwheat.agents.base import Agent
+from buckwheat.cost import Cost
+from buckwheat.exceptions import ModelFailedError, TurnFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
+from buckwheat.spend import Spend
+from buckwheat.usage import Usage
 from e2e_support import SINGLE, open_session, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS, fake_litellm, litellm_reply
 from scripted_provider import ScriptedProvider, text_reply, tool_reply

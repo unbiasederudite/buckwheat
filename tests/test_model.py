@@ -1,4 +1,6 @@
-from agent.model import Model
+"""Tests of copying a Model with more parameters."""
+
+from buckwheat.model import Model
 
 
 def test_with_params_returns_a_copy_with_the_new_params_winning() -> None:

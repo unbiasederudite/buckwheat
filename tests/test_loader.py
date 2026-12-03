@@ -1,10 +1,12 @@
+"""Tests of loading objects from `module:name` paths."""
+
 import os
 from pathlib import Path
 
 import pytest
 
-from agent.exceptions import ConfigError
-from agent.loader import load_function, load_object
+from buckwheat.exceptions import ConfigError
+from buckwheat.loader import load_function, load_object
 
 
 def test_load_object_returns_the_named_attribute_of_a_module() -> None:

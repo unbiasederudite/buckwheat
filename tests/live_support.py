@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from agent.messages import ToolCallPart, ToolResultPart
-from agent.session import Session
-from agent.turn import Turn
+from buckwheat.messages import ToolCallPart, ToolResultPart
+from buckwheat.session import Session
+from buckwheat.turn import Turn
 from e2e_support import SINGLE, TOOL_LOOP, TOOLS, build_manager, tool_agent
 
 LIVE = [
@@ -31,7 +31,7 @@ def live_config(
     tool_fields: dict[str, dict[str, Any]] | None = None,
     model_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """A config of real models (`small`, `large`, `bad_key`), all the test tools and the Agents.
+    """Make a config of real models (`small`, `large`, `bad_key`), the test tools and the Agents.
 
     `tool_fields` and `model_fields` add fields to the entries of the tools and of `small` and
     `large`; `limits` are top-level keys; `tools` replaces the test tools.
@@ -74,12 +74,12 @@ def live_config(
 
 
 def example_config(**changes: Any) -> dict[str, Any]:
-    """A config in the shape of `config.example.json`, with every limit set."""
+    """Make a config in the shape of the quick start's `config.json`, with every limit set."""
     config = live_config(
         tools={
             "current_time": {
                 "type": "python",
-                "path": "examples.tools:current_time",
+                "path": "examples.quick_start.tools:current_time",
                 "max_result_chars": 2000,
             }
         },
@@ -111,12 +111,12 @@ async def open_config_session(
 async def open_live_session(
     tmp_path: Path, agent_name: str = "assistant", **config_fields: Any
 ) -> Session:
-    """A Session of a config made by `live_config`."""
+    """Create a Session of a config made by `live_config`."""
     return await open_config_session(tmp_path, live_config(**config_fields), agent_name)
 
 
 def tool_calls(turn: Turn) -> list[ToolCallPart]:
-    """The tool calls in the response of a Turn."""
+    """List the tool calls in the response of a Turn."""
     return [
         part
         for message in turn.response_messages
@@ -126,7 +126,7 @@ def tool_calls(turn: Turn) -> list[ToolCallPart]:
 
 
 def tool_results(turn: Turn) -> list[ToolResultPart]:
-    """The tool results in the response of a Turn."""
+    """List the tool results in the response of a Turn."""
     return [
         part
         for message in turn.response_messages

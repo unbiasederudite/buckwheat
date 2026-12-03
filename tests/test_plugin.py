@@ -1,14 +1,18 @@
+"""Tests of finding, registering and building plugins."""
+
 import re
 import sys
+from collections.abc import Callable
 from importlib import import_module
 from typing import ClassVar
 
 import pytest
 
-from agent.agents.base import Agent
-from agent.exceptions import ConfigError
-from agent.memory.base import Memory
-from agent.plugin import Plugin
+from buckwheat.agents.base import Agent
+from buckwheat.exceptions import ConfigError
+from buckwheat.memory.base import Memory
+from buckwheat.plugin import Plugin
+from fakes import EchoAgent
 from plugin_samples.base import Greeter
 
 
@@ -169,3 +173,19 @@ def test_a_plugin_without_its_own_startup_check_passes_it() -> None:
 def test_build_plugin_rejects_an_entry_that_is_not_an_object() -> None:
     with pytest.raises(ValueError, match="Invalid entry: must be an object"):
         Greeter.build_plugin("lazy_one")
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda: Plugin.register_plugin("anything")(EchoAgent),
+        lambda: Plugin.get_plugin("anything"),
+        lambda: Plugin.build_plugin({"type": "anything"}),
+    ],
+    ids=["register_plugin", "get_plugin", "build_plugin"],
+)
+def test_the_shared_plugin_base_says_which_classes_to_call(use: Callable[[], object]) -> None:
+    message = "^Cannot use Plugin: call this on Agent, Tool, Memory or Compaction$"
+
+    with pytest.raises(ValueError, match=message):
+        use()

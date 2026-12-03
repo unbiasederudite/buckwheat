@@ -1,10 +1,12 @@
+"""Tests of a Session's Turns, history and usage."""
+
 import asyncio
 from typing import Any
 
 import pytest
 
-from agent.cost import Cost
-from agent.exceptions import (
+from buckwheat.cost import Cost
+from buckwheat.exceptions import (
     AgentFailedError,
     NotAllowedError,
     SessionBusyError,
@@ -12,13 +14,13 @@ from agent.exceptions import (
     ToolFailedError,
     TurnFailedError,
 )
-from agent.manager import SessionManager
-from agent.memory.in_memory import InMemoryMemory
-from agent.messages import Message, TextPart
-from agent.session import Session
-from agent.spend import Spend
-from agent.tools.base import Tool
-from agent.usage import Usage
+from buckwheat.manager import SessionManager
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.messages import Message, TextPart
+from buckwheat.session import Session
+from buckwheat.spend import Spend
+from buckwheat.tools.base import Tool
+from buckwheat.usage import Usage
 from fakes import (
     FAKE_COST,
     FAKE_USAGE,

@@ -1,10 +1,12 @@
+"""Tests that unknown fields are rejected."""
+
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agent.cost import Cost
-from agent.messages import Message, TextPart
-from agent.turn import Turn
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.messages import Message, TextPart
+from buckwheat.turn import Turn
+from buckwheat.usage import Usage
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
 

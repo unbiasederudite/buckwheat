@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 
-from agent.exceptions import TurnFailedError
-from agent.messages import Message
-from agent.session import Session
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.messages import Message
+from buckwheat.session import Session
 from e2e_support import SINGLE
 from fakes import SUMMARY_INSTRUCTIONS
 from live_support import LIVE, example_config, open_config_session, tool_calls

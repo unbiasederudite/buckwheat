@@ -1,11 +1,13 @@
+"""Tests of the SpendLedger."""
+
 import pytest
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
-from agent.cost import Cost
-from agent.ledger import SpendLedger
-from agent.model import Model
-from agent.spend import Spend
-from agent.usage import Usage
+from buckwheat.cost import Cost
+from buckwheat.ledger import SpendLedger
+from buckwheat.model import Model
+from buckwheat.spend import Spend
+from buckwheat.usage import Usage
 from fakes import fake_litellm, litellm_reply
 
 

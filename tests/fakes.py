@@ -11,21 +11,21 @@ import litellm
 import pytest
 from pydantic import ConfigDict, Field
 
-from agent.agents.base import Agent
-from agent.compaction.base import Compaction
-from agent.cost import Cost
-from agent.exceptions import ConfigError
-from agent.ledger import SpendLedger
-from agent.manager import SessionManager
-from agent.memory.base import Memory
-from agent.memory.in_memory import InMemoryMemory
-from agent.messages import Message, TextPart
-from agent.model import Model
-from agent.session import Session
-from agent.spend import Spend
-from agent.tools.base import Tool
-from agent.turn import Turn
-from agent.usage import Usage
+from buckwheat.agents.base import Agent
+from buckwheat.compaction.base import Compaction
+from buckwheat.cost import Cost
+from buckwheat.exceptions import ConfigError
+from buckwheat.ledger import SpendLedger
+from buckwheat.manager import SessionManager
+from buckwheat.memory.base import Memory
+from buckwheat.memory.in_memory import InMemoryMemory
+from buckwheat.messages import Message, TextPart
+from buckwheat.model import Model
+from buckwheat.session import Session
+from buckwheat.spend import Spend
+from buckwheat.tools.base import Tool
+from buckwheat.turn import Turn
+from buckwheat.usage import Usage
 
 FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
 FAKE_COST = Cost(usd=0.25)
@@ -42,17 +42,17 @@ SUMMARY_COST = Cost(usd=0.5)
 
 
 def usages(spend: Mapping[str, Spend]) -> dict[str, Usage]:
-    """The tokens of each model in the spend."""
+    """Get the tokens of each model in the spend."""
     return {model_id: one.usage for model_id, one in spend.items()}
 
 
 def costs(spend: Mapping[str, Spend]) -> dict[str, Cost]:
-    """The cost of each model in the spend."""
+    """Get the cost of each model in the spend."""
     return {model_id: one.cost for model_id, one in spend.items()}
 
 
 def make_turn(text: str = "hi", cost: Cost | None = None) -> Turn:
-    """A completed Turn whose response echoes the text."""
+    """Make a completed Turn whose response echoes the text."""
     return Turn(
         turn_id=f"turn {text}",
         requested_model_id="test/small",
@@ -162,7 +162,7 @@ class Call:
 
 
 class TimeoutRaisingTool(Tool):
-    """A Tool kind whose call raises a TimeoutError of its own, at once."""
+    """A Tool whose call raises a TimeoutError of its own, at once."""
 
     @property
     def description(self) -> str:
@@ -342,7 +342,7 @@ MODELS = {"small": SMALL, "large": LARGE}
 
 
 def cause_name(record: logging.LogRecord) -> str:
-    """The class of what went wrong in a record's error: its cause, or itself if it has none."""
+    """Get the class of what went wrong in a record's error: its cause, or itself if it has none."""
     assert record.exc_info is not None
     error = record.exc_info[1]
     assert error is not None
@@ -358,7 +358,7 @@ def make_manager(
     compaction: Compaction | None = None,
     max_user_message_chars: int | None = None,
 ) -> SessionManager:
-    """A SessionManager with one Agent, named `helper`."""
+    """Make a SessionManager with one Agent, named `helper`."""
     return SessionManager(
         {"helper": agent},
         models,
@@ -370,12 +370,12 @@ def make_manager(
 
 
 async def make_session() -> Session:
-    """A new Session of the `helper` Agent in a SessionManager whose Agent echoes."""
+    """Create a Session of the `helper` Agent in a SessionManager whose Agent echoes."""
     return await make_manager().create_session("helper")
 
 
 def make_failing_manager(error: Exception, spent: dict[str, Spend] | None = None) -> SessionManager:
-    """A SessionManager whose Agent records the spend, if any, and then fails with the error."""
+    """Make a SessionManager whose Agent records any given spend and then fails with the error."""
     agent = FailingAgent(
         instructions="Be brief.", model_name="small", error=error, spent=spent or {}
     )
@@ -385,7 +385,7 @@ def make_failing_manager(error: Exception, spent: dict[str, Spend] | None = None
 def litellm_tool_call(
     tool_call_id: str | None, name: str | None, arguments: str | None
 ) -> SimpleNamespace:
-    """A tool call shaped like LiteLLM's; the fields may be malformed (None) on purpose."""
+    """Make a tool call shaped like LiteLLM's; the fields may be malformed (None) on purpose."""
     function = SimpleNamespace(name=name, arguments=arguments)
     return SimpleNamespace(id=tool_call_id, function=function)
 
@@ -400,7 +400,7 @@ def litellm_reply(
     response_cost: float | None = None,
     finish_reason: str = "stop",
 ) -> SimpleNamespace:
-    """A reply shaped like LiteLLM's, with the given text, tool calls and token counts.
+    """Make a reply shaped like LiteLLM's, with the given text, tool calls and token counts.
 
     Like a real reply it always has `model` (None when not given), a `finish_reason` ("stop" when
     not given, as LiteLLM sets it) and `hidden_params`, which always holds `response_cost` (None
@@ -441,5 +441,5 @@ def fake_litellm(
 
 
 def python_tool(name: str, **fields: object) -> Tool:
-    """A python Tool that runs a function of `tool_samples`."""
+    """Make a `python` Tool that runs a function of `tool_samples`."""
     return Tool.build_plugin({"type": "python", "path": f"tool_samples:{name}", **fields})

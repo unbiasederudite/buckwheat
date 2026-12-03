@@ -3,8 +3,8 @@
 import pytest
 from pydantic import ValidationError
 
-from agent.exceptions import ToolFailedError
-from agent.tools.base import cap_text
+from buckwheat.exceptions import ToolFailedError
+from buckwheat.tools.base import cap_text
 from fakes import python_tool
 
 

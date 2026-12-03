@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import NotAllowedError, SessionBusyError, TurnFailedError
-from agent.messages import ToolResultPart
+from buckwheat.exceptions import NotAllowedError, SessionBusyError, TurnFailedError
+from buckwheat.messages import ToolResultPart
 from e2e_support import build_manager, make_config, open_session, tool_agent, wait_until
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
-EXAMPLE_CONFIG = json.loads(Path("config.example.json").read_text())
+EXAMPLE_CONFIG = json.loads(Path("examples/quick_start/config.json").read_text())
 
 
 @pytest.mark.parametrize(

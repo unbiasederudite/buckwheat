@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.exceptions import TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from e2e_support import print_logs
 from fakes import cause_name
 from live_support import LIVE, live_config, open_config_session
@@ -38,7 +38,9 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
     assert finished.status == "completed"  # type: ignore[attr-defined]
     assert finished.input_tokens == sum(c.input_tokens for c in calls) == turn.usage.input_tokens  # type: ignore[attr-defined]
     ours = [
-        r for r in caplog.records if r.name in {"agent.session", "agent.model", "agent.tools.base"}
+        r
+        for r in caplog.records
+        if r.name in {"buckwheat.session", "buckwheat.model", "buckwheat.tools.base"}
     ]
     assert {r.turn_id for r in ours} == {finished.turn_id}  # type: ignore[attr-defined]
 

@@ -1,14 +1,16 @@
+"""Tests of Tools inside a LangGraph Turn."""
+
 from types import SimpleNamespace
 
 import pytest
 
-from agent.agents.langgraph import LangGraphAgent
-from agent.exceptions import AgentFailedError
-from agent.ledger import SpendLedger
-from agent.messages import Message, TextPart, ToolCallPart, ToolResultPart
-from agent.model import Model
-from agent.tools.base import Tool
-from agent.usage import Usage
+from buckwheat.agents.langgraph import LangGraphAgent
+from buckwheat.exceptions import AgentFailedError
+from buckwheat.ledger import SpendLedger
+from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import Model
+from buckwheat.tools.base import Tool
+from buckwheat.usage import Usage
 from fakes import fake_litellm, litellm_reply, litellm_tool_call, usages
 
 MODEL = Model(litellm_model_id="openai/gpt-4o")
