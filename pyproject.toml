@@ -1,6 +1,6 @@
 [project]
 name = "buckwheat"
-version = "0.1.0"
+version = "0.1.1"
 description = "A multi-framework agent harness library for Python."
 readme = "README.md"
 license = "MIT"
@@ -9,10 +9,23 @@ authors = [
     { name = "Mykhailo Stasiuk", email = "erudite1854@proton.me" }
 ]
 requires-python = ">=3.13"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
 dependencies = [
     "litellm>=1.106.6",
     "pydantic>=2.14.2",
 ]
+
+[project.urls]
+Homepage = "https://github.com/unbiasederudite/buckwheat"
+Documentation = "https://unbiasederudite.github.io/buckwheat/"
+Changelog = "https://github.com/unbiasederudite/buckwheat/blob/main/CHANGELOG.md"
+Issues = "https://github.com/unbiasederudite/buckwheat/issues"
 
 [project.optional-dependencies]
 langgraph = [

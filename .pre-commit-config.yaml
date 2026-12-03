@@ -13,7 +13,7 @@ repos:
       - id: check-added-large-files
       - id: no-commit-to-branch
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.6
+    rev: 0.12.13
     hooks:
       - id: uv-lock
   - repo: local

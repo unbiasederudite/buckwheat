@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- Install from PyPI: `pip install "buckwheat[langgraph]"`.
+
 ## [0.1.0] - 2026-12-03
 
 The first version of Buckwheat, a multi-framework agent harness library. It currently supports LangGraph.
@@ -24,5 +30,6 @@ The first version of Buckwheat, a multi-framework agent harness library. It curr
 - Logging through Python's `logging` module, in JSON or text format.
 - Built-in in-memory storage. Conversations are lost when the program stops.
 
-[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.0...dev
+[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.1...dev
+[0.1.1]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/unbiasederudite/buckwheat/releases/tag/v0.1.0
