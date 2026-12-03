@@ -95,5 +95,6 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Keep the docs minimal: write only what readers can't easily guess and would get wrong. Say it once and link to it.
 - `configuration.md` is the settings reference, `usage.md` explains how to use the library, `plugins.md` how to write plugins, and `architecture.md` is a short map.
 - `make docs` builds the API reference from the docstrings; `docs.yml` publishes it when `main` is pushed.
+- `publish.yml` uploads a release to PyPI when its tag, such as `v0.1.1`, is pushed. Set the version in `pyproject.toml` and `CHANGELOG.md` first.
 - Add a decision record in `docs/adr/` only for a surprising, hard-to-reverse trade-off. Once a record is committed, don't rewrite it: write a new one that replaces it.
 - A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API, the configuration format and the log events; mark breaking changes with `**Breaking:**`.

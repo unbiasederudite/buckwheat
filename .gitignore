@@ -8,6 +8,9 @@ __pycache__/
 # Generated API reference
 site/
 
+# Built packages
+dist/
+
 # Local secrets
 .env
 .env.*
