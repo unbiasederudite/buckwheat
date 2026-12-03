@@ -1,19 +1,97 @@
-# agent
+# Buckwheat
+
+[![CI](https://github.com/unbiasederudite/buckwheat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/unbiasederudite/buckwheat/actions/workflows/ci.yml)
+
+A multi-framework agent harness library for Python.
+
+Buckwheat aims to provide one interface for using agents from different frameworks in one application. Currently, only LangGraph is supported.
+
+The framework runs your agent. Buckwheat manages what's around it: models, tools, conversation history, compaction, limits, and token and cost tracking.
+
+To set up an agent, you provide its code and a Buckwheat configuration file. Through the same interface, you can have conversations and change the model or tools for each turn. You can also add your own agent frameworks, tools, memory and compaction for Buckwheat to run.
+
+**Status:** early development; anything can change before 1.0.0. See the [known limits](docs/usage.md#known-limits).
 
 ## Requirements
 
-- [uv](https://docs.astral.sh/uv/)
-- make
+- Python 3.13 or newer
+- [Git](https://git-scm.com/)
 
-## Setup
+## Install
 
+Run one of these commands for your project.
+
+With pip:
+
+```bash
+pip install "buckwheat[langgraph] @ git+https://github.com/unbiasederudite/buckwheat"
 ```
-make setup
+
+With uv:
+
+```bash
+uv add "buckwheat[langgraph] @ git+https://github.com/unbiasederudite/buckwheat"
 ```
+
+## Quick start
+
+This walks through the [example](examples/quick_start/): a LangGraph agent that uses a tool to tell you the time in Vienna. You don't need to install Buckwheat first. You need [uv](https://docs.astral.sh/uv/) and an OpenAI API key. The example makes real calls, which may cost money, so your OpenAI balance should have at least a couple of cents.
+
+1. **Get the code.** Clone the repository and install its dependencies:
+
+   ```bash
+   git clone https://github.com/unbiasederudite/buckwheat.git
+   cd buckwheat
+   uv sync --extra langgraph
+   ```
+
+2. **The agent:** [simple_agent.py](examples/quick_start/simple_agent.py) is LangGraph code. Its `build_graph` function receives the model and tools from Buckwheat and returns a graph that calls the model and runs the tools it asks for.
+
+3. **The tool:** [tools.py](examples/quick_start/tools.py) has `current_time`, a plain Python function. Its type hints and docstring tell the model how to use it.
+
+4. **The configuration:** [config.json](examples/quick_start/config.json) connects everything:
+   - `models`: the AI models you can choose from
+   - `tools`: the tools agents can use; here, the `current_time` function
+   - `agents`: your agents; here, one built by `build_graph`, with its instructions, model, tools and a limit on model calls
+   - `compaction`: when a conversation gets long, replaces older turns with a summary
+   - `memory`: where conversations are saved; here, only while the program runs
+
+5. **The conversation:** [main.py](examples/quick_start/main.py) loads the configuration and starts a conversation with the agent. It asks a question, then a follow-up that needs the conversation history. It prints both answers and the total tokens and estimated cost.
+
+6. **Run it.** Create your `.env` file:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Add your key after `OPENAI_API_KEY=` in `.env`, then run:
+
+   ```bash
+   uv run --env-file .env python -m examples.quick_start.main
+   ```
+
+**Next steps:**
+
+- [Choose a different model or tools for each turn](docs/usage.md#conversations)
+- [Add your own agent framework, tools, memory or compaction](docs/plugins.md)
+
+## Documentation
+
+- [Usage](docs/usage.md): how to use the library, what can go wrong and what it can't do yet
+- [Configuration](docs/configuration.md): what you can put in the configuration file
+- [API reference](https://unbiasederudite.github.io/buckwheat/): the public classes and functions, generated from the code
+- [Plugins](docs/plugins.md): how to write your own agent, tool, memory or compaction
+- [Architecture](docs/architecture.md): the main parts and how they work together
+- [Conventions](docs/conventions.md): rules to follow when you change the code
+- [Changelog](CHANGELOG.md): what is new or changed in each version
 
 ## Development
 
-```
-make        # lint + types + test
-make fix    # auto-fix lint and formatting
+You also need [uv](https://docs.astral.sh/uv/) and [make](https://www.gnu.org/software/make/).
+
+```bash
+make setup    # install dependencies and Git hooks
+make          # lint, type check and test offline
+make docs     # build the API reference; open site/index.html
+make live     # real OpenAI model calls (may cost money); needs .env, see Quick start
 ```

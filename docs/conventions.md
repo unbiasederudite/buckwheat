@@ -1,0 +1,99 @@
+# Conventions
+
+Rules for changing the code. For the main parts and how they work together, see the [architecture](architecture.md).
+
+## Names
+
+- Give an object a plain name: `agent`, `model`, `memory`. A dict of objects gets a plain name too, not `x_by_key`: `models`, `tools`, `Turn.spend`.
+- A string that refers to a configured object ends in `_name`, and a list of them in `_names`: `model_name`, `tool_names`. Any other identifier ends in `_id`: `session_id`, `tool_call_id`.
+- The configuration key that selects a plugin is `type`; a variable that holds it is `type_name`.
+- A message object is named after its role: `user_message`, `response_messages`. An error's text is `error_message`, and an exception object is `error`.
+- A value with a unit names it: `input_tokens`, `max_result_chars`, `usd`. `timeout` is in seconds and `context_window` in tokens.
+- A limit on a count starts with `max_`: `max_model_calls`, `max_user_message_chars`.
+- A value whose role matters says it: `requested_model_name` was asked for, `offered_tool_names` were made available, and `answered_model_id` is the model that replied.
+- A boolean field starts with `is_`: `is_error`.
+- Only fields passed to LiteLLM start with `litellm_`. Model arguments set by an Agent or a Compaction are `model_params`.
+- The async version of a method has an `a` in front: `complete` and `acomplete`.
+- A built-in plugin class is its `type` followed by its base class: `LangGraphAgent` for `langgraph`, `PythonTool` for `python`.
+- An exception ends in `Error`, and one for a failed action is `<Thing>FailedError`: `ToolFailedError`.
+- In text, capitalize the names of the library's objects: a Session, a Turn, the Model.
+
+## Code
+
+- The package's Pydantic models extend `StrictModel`. Don't change their lists or dicts: freezing doesn't protect them. `ModelChat` is the one exception: it extends LangChain's `BaseChatModel` and isn't frozen.
+- A fact lives on the object that owns it. Add a field only when something needs it.
+- A field that can be `None` defaults to `None` (except `Cost.usd`, which defaults to `0.0`), and a list or dict that may be left out defaults to empty. A setting has no other default, so every other setting is required.
+- Number and boolean fields are strict, and decimal numbers reject infinity and NaN (`allow_inf_nan=False`). `tests/test_model_fields.py` checks this.
+- Mark every method that overrides another with `@override`.
+- When a base class's public method does shared work, such as applying limits, it calls a private abstract method that plugins implement: `Agent.run` calls `_run`, and `Tool.call` calls `_call`. Otherwise plugins implement the public method itself.
+- A built-in plugin follows the [plugin rules](plugins.md). Its module is named after its `type`, and it registers itself under that name, such as `tools/python.py` for `"python"`.
+- An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin, such as `agents/langgraph.py` for LangGraph and LangChain. LiteLLM is imported only by `model.py`.
+- `import buckwheat` loads neither LiteLLM nor any agent framework.
+- No module outside a plugin family's folder imports a built-in plugin.
+- The library reads no environment variables and changes no other library's settings.
+- The public API is `buckwheat.__all__`. Adding a name is a promise to keep it.
+
+## Docstrings
+
+- Use Google style: a one-line summary, then `Args`, `Returns` or `Yields`, and `Raises`, one line per entry. No other text.
+- Say only what the thing is or does, in simple words. Don't describe other code. Details for users go in `docs/`.
+- Use the same words for the same thing, such as `The id of the Session.`
+- End a value's description, where needed, with `; None if …`, `; … if not set` (a setting) or `; … if omitted` (an argument).
+- Start a module's docstring with what the module holds, and a function's with a verb that matches its name: `get_…` gets, `list_…` lists.
+- Write a Pydantic field's docstring below the field, and the same for a type alias or constant in `__all__`.
+- Give every public method of a public class its own docstring.
+- Give private helpers no docstring; use a `#` comment for a reason. A private abstract method that plugin authors implement, such as `_run`, has one, ending with `@public`, so that the API reference shows it.
+- `scripts/build_api_docs.py` shows the real field types and defaults in the API reference. After upgrading pdoc or Pydantic, run `tests/test_api_docs.py`.
+
+## Errors
+
+- A message is a short phrase with a capital and no period, in one of these shapes:
+  - `Cannot <verb> <thing>`, with at most one reason after a colon
+  - `<Thing> '<name>' <problem>`
+  - `Unknown <thing> '<name>'`, or `<Thing> '<id>' not found` for a stored record
+  - `Missing 'key'` or `Invalid 'key': <reason>` for the configuration
+- Write a new message in a `msg` variable, then `raise SomeError(msg)`.
+- Show the package's own names and enforced numbers (`..., the limit is N`). Never show the caller's data, such as message text or arguments.
+- Put no secrets in error messages: they can reach the model, the caller and the logs.
+- Don't copy another error's text. End with `(Caused by <cause>)` from `describe_error`, and raise `from error`. `describe_error` shows the text of the package's errors, except `ConfigError`, and only the type of others.
+- Use `describe_error(..., show_message=True)` only for the cause of a `ConfigError`.
+- Two cases show Pydantic's message instead, with input values hidden: wrong tool arguments and an invalid configuration file.
+- Anything that fails while loading code that the configuration names is a `ConfigError`.
+- Hide parameter dicts from `repr` with `repr=False`.
+
+## Logging
+
+- Use the standard `logging` module only, with no handler other than the package's `NullHandler`.
+- Log inline, never through a helper function.
+- A finished action is logged as `<action>_finished`, with a `status` as described in [Logging](usage.md#logging). Events during a Turn add `**current_turn_fields()`.
+- Fields hold names and numbers, never chat text, instructions or tool data. A new event needs a test for this.
+- A failure is logged with `exc_info`, which includes the full traceback. Don't mask it: [logs are private](usage.md#safety).
+- Field names must not clash with `LogRecord` attributes.
+
+## Behavior to keep
+
+- A request's own `model` and `messages` always win over model parameters of the same name.
+- Record a call's spend before reading the reply's message, so that a bad reply still counts.
+- `Model` joins consecutive user messages in a request, because some providers reject them. The Memory keeps them separate.
+- The `summarize` Compaction wraps the old conversation in tags and then asks for a summary; without this, a model may continue the conversation instead.
+- `ModelChat`, the chat model of a LangGraph Agent, ignores LangChain's global cache, so that every call reaches the Model and is counted.
+
+## Tests
+
+- `make check` runs offline. Keep its test coverage at 100%. `make live` makes real calls.
+- Test behavior through the public interfaces. Fake only what is outside the package: plugins and the network.
+- Give each test file a module docstring that says what it tests.
+- Reuse `tests/fakes.py` and the `*_support.py` files. Test files don't import each other; shared fixtures are in `conftest.py`, which must not load LiteLLM.
+- Use end-to-end tests with `ScriptedProvider` for loops, retries, timeouts and concurrency.
+- Tests pass alone, in any order and in parallel. Wait for events, not fixed times.
+- Live tests check behavior that is reliable, not exact wording.
+- Keep the examples working: tests run both folders in `examples/`.
+- When you add a test that guards against a bug, break the code once to see it fail.
+
+## Documentation
+
+- Keep the docs minimal: write only what readers can't easily guess and would get wrong. Say it once and link to it.
+- `configuration.md` is the settings reference, `usage.md` explains how to use the library, `plugins.md` how to write plugins, and `architecture.md` is a short map.
+- `make docs` builds the API reference from the docstrings; `docs.yml` publishes it when `main` is pushed.
+- Add a decision record in `docs/adr/` only for a surprising, hard-to-reverse trade-off. Once a record is committed, don't rewrite it: write a new one that replaces it.
+- A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API, the configuration format and the log events; mark breaking changes with `**Breaking:**`.

@@ -10,3 +10,8 @@ Do not use for: refactoring, debugging, or reviewing code that does not depend o
 3. `query-docs` with the selected library ID and what to look up in the library's documentation (not single words), scoped to a single concept. If the question spans multiple distinct concepts (e.g. routing and auth and caching), make a separate `query-docs` call per concept with the same library ID, unless the question is about how the concepts interact — combined queries dilute ranking and return shallow results for each topic
 4. Answer using the fetched docs
 <!-- context7 -->
+
+## Project rules
+
+- Before you change the code, read [`docs/conventions.md`](docs/conventions.md) and follow it. It points to the architecture, the decision records and the user docs, and says what to update with each change.
+- For setup and development commands, see `README.md` and `Makefile`.

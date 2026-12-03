@@ -1,13 +1,24 @@
 [project]
-name = "agent"
+name = "buckwheat"
 version = "0.1.0"
-description = "Add your description here"
+description = "A multi-framework agent harness library for Python."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Mykhailo Stasiuk", email = "erudite1854@proton.me" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "litellm>=1.106.6",
+    "pydantic>=2.14.2",
+]
+
+[project.optional-dependencies]
+langgraph = [
+    "langchain-core>=1.4.7",
+    "langgraph>=1.2.19",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.13,<0.13.0"]
@@ -16,28 +27,40 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
+    "pdoc==16.0.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.17.3",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra --strict-markers --strict-config --cov=agent --cov-report=term-missing"
+addopts = "-ra --strict-markers --strict-config --cov=buckwheat --cov-report=term-missing -m 'not live'"
+markers = ["live: calls a real model provider"]
+filterwarnings = [
+    # Pydantic warns about `ReadOnly` TypedDict items in LiteLLM's response types; harmless.
+    # LiteLLM hides it on import, pytest resets that. Remove once BerriAI/litellm#44178 ships.
+    "ignore:.*`ReadOnly` qualifier:UserWarning",
+]
+
+[tool.coverage.run]
+core = "sysmon"
 
 [tool.mypy]
 strict = true
 python_version = "3.13"
-files = ["src", "tests"]
+files = ["src", "tests", "examples", "scripts"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["src", "tests"]
+src = ["src", "tests", "examples", "scripts"]
 
 [tool.ruff.lint]
 select = [
@@ -61,4 +84,5 @@ select = [
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D", "S101", "ARG"]
+"tests/**" = ["D101", "D102", "D103", "D105", "D107", "S101", "ARG"]
+"examples/quick_start/main.py" = ["T201"]  # The runnable example prints its result.

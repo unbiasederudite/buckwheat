@@ -1,0 +1,101 @@
+# Configuration
+
+The configuration is a JSON file that describes your Models, Tools, Agents, Memory and optional Compaction. Load it with `load_config("config.json")`, or use `Config.model_validate(values)` for a dictionary, and pass the result to `build_session_manager`.
+
+- **Load only trusted configurations:** they name code that is imported and run.
+- Put provider API keys in environment variables, such as `OPENAI_API_KEY`, not in the configuration. [LiteLLM's provider pages](https://docs.litellm.ai/docs/providers) list each provider's variables and model ids. The library doesn't load `.env` files, but LiteLLM may; set `LITELLM_MODE=PRODUCTION` to stop it.
+- Unknown keys are rejected. An invalid dictionary raises Pydantic's `ValidationError` instead of a [`ConfigError`](usage.md#errors).
+- `build_session_manager` checks the plugins' settings, such as code paths. It doesn't check API keys, model ids or context windows: those fail at the first Turn that needs them.
+
+## Example
+
+The quick start's [`config.json`](../examples/quick_start/config.json) uses every section: `models`, `tools`, `agents`, `compaction` and `memory`.
+
+## Top level
+
+In the tables below, **required** means you must set the key. **not set** means you can leave it out.
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `memory` | object | required | Where Sessions are stored. |
+| `models` | object | required | The Models, each under a name you choose. |
+| `tools` | object | `{}` | The Tools, each under a name you choose. |
+| `agents` | object | required | The Agents, each under a name you choose. |
+| `compaction` | object | not set | How Session histories are shortened; no compaction if not set. |
+| `max_user_message_chars` | integer, above 0 | not set | The most characters in a user message; no limit if not set. |
+
+You choose the names under `models`, `tools` and `agents`. Settings such as `model_name` and `tool_names` refer to them, and an unknown name is rejected when the configuration loads.
+
+## Models
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `litellm_model_id` | string | required | The LiteLLM model id, such as `openai/gpt-4o-mini`. |
+| `litellm_params` | object | `{}` | Extra arguments for every LiteLLM call, such as timeouts or prices. |
+| `context_window` | integer, above 0 | not set | The most input tokens the Model accepts; LiteLLM's figure if not set. |
+
+- `litellm_params` go to LiteLLM unchecked, for example `timeout` or `api_base`. An Agent's or Compaction's `model_params` override them.
+- `summarize` compaction needs the context window of every Model that runs Turns: set `context_window` on it if LiteLLM doesn't know it.
+- Set a `timeout` in `litellm_params`: LiteLLM's default is 600 seconds.
+- For custom prices, set both `input_cost_per_token` and `output_cost_per_token` in `litellm_params`. They aren't validated, and Models with the same `litellm_model_id` share them.
+
+## Agents
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `type` | `"langgraph"` | required | The plugin to use. |
+| `instructions` | string | required | What the Agent is told to do. |
+| `model_name` | string | required | The name of the Agent's default Model. |
+| `model_params` | object | `{}` | Extra arguments for the Agent's model calls, such as `temperature`. |
+| `tool_names` | list of strings | `[]` | The names of the Agent's default Tools. |
+| `max_model_calls` | integer, above 0 | not set | The most model calls in one Turn; no limit if not set. |
+| `entrypoint` | string | required | The function that builds the graph, as `module:function`. |
+
+- Set `max_model_calls` when the Agent has Tools: a model may keep retrying a failing Tool. Compaction's calls don't count.
+- See [how to write the `entrypoint` function](usage.md#writing-a-langgraph-agent).
+
+## Tools
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `type` | `"python"` | required | The plugin to use. |
+| `timeout` | number, above 0 | not set | The most seconds one call may take; no limit if not set. |
+| `max_result_chars` | integer, above 0 | not set | The most characters kept from a result; no limit if not set. |
+| `path` | string | required | The Python function, as `module:function`. |
+
+A result longer than `max_result_chars` is cut, and a line at its end says so. After a `timeout`, a sync function keeps running in the background.
+
+A `python` function can be sync or `async` and needs:
+
+- to be a function or method, not a class or another callable object
+- only parameters that can be passed by name: no `*args`, `**kwargs` or positional-only ones
+- a docstring, whose first paragraph the model sees
+- JSON-compatible type hints on all parameters (`Annotated[str, Field(description="...")]` adds a description)
+- no parameter names that start with `_` or that Pydantic models use (such as `schema` or `json`), and none of `config`, `run_manager`, `runtime` and `self`, which LangChain or LangGraph may keep for themselves
+
+A result that isn't a string is sent to the model as JSON.
+
+## Compaction
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `type` | `"summarize"` | required | The plugin to use. |
+| `model_name` | string | required | The name of the Model that writes the summary. |
+| `model_params` | object | `{}` | Extra arguments for the Compaction's model calls, such as `temperature`. |
+| `instructions` | string | required | What the Model is told to do when it writes the summary. |
+| `threshold` | number, above 0, at most 1 | required | The filled share of the context window at which compaction starts. |
+| `keep_recent_turns` | integer, above 0 | required | The number of latest completed Turns to keep unchanged. |
+
+- `threshold` compares the context after the last completed Turn with the context window of the next Turn's Model.
+- Compaction also waits until there are more completed Turns than `keep_recent_turns`.
+- See [what compaction changes in a conversation](usage.md#compaction).
+
+## Memory
+
+| Key | Value | Default | Description |
+|---|---|---|---|
+| `type` | `"in_memory"` | required | The plugin to use. |
+
+## Your own plugins
+
+A [plugin of your own](plugins.md) has the settings of its base class, listed in the [API reference](https://unbiasederudite.github.io/buckwheat/), plus its own.
