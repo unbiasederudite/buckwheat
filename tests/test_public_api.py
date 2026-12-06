@@ -10,15 +10,15 @@ from pathlib import Path
 import pytest
 
 import buckwheat
-from e2e_support import build_manager, make_config
+from e2e_support import harness_from_config, make_config
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 PUBLIC_NAMES = {
     # load a config and chat
     "Config",
     "Session",
-    "SessionManager",
-    "build_session_manager",
+    "Harness",
+    "build_harness",
     "load_config",
     # read what happened
     "Cost",
@@ -114,7 +114,7 @@ async def test_plugins_written_with_the_public_names_run_a_conversation(
     )
     config["memory"] = {"type": "examples.custom_plugins.plugins:DictMemory"}
     config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    session = await harness_from_config(tmp_path, config).create_session("assistant")
 
     first = await session.send_turn("shout hi")
     second = await session.send_turn("again")
@@ -148,7 +148,7 @@ async def test_the_sample_agent_gives_the_model_tool_errors_instead_of_failing_t
         },
     )
     config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    session = await harness_from_config(tmp_path, config).create_session("assistant")
 
     turn = await session.send_turn("shout")
 

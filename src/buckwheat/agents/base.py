@@ -2,7 +2,7 @@
 
 from abc import abstractmethod
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, final
 
 from pydantic import Field
 
@@ -35,6 +35,7 @@ class Agent(Plugin):
     max_model_calls: int | None = Field(default=None, gt=0, strict=True)
     """The most model calls in one Turn; no limit if not set."""
 
+    @final
     async def run(
         self,
         model: Model,

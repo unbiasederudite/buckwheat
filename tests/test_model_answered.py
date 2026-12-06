@@ -13,7 +13,7 @@ from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
 from buckwheat.usage import Usage
-from fakes import make_manager
+from fakes import make_harness
 
 OMITTED = object()
 USER = Message(role="user", parts=[TextPart(text="hi")])
@@ -155,18 +155,18 @@ async def test_a_provider_that_names_no_model_leaves_the_name_of_the_requested_o
     assert await answered_model_id(provider, method, requested_model_id, replied_model) == expected
 
 
-def real_litellm_manager(provider: FakeProvider, entrypoint: str) -> Any:
+def real_litellm_harness(provider: FakeProvider, entrypoint: str) -> Any:
     agent = LangGraphAgent(instructions="Be brief.", model_name="small", entrypoint=entrypoint)
     params = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params=params)
-    return make_manager(agent, models={"small": model})
+    return make_harness(agent, models={"small": model})
 
 
 async def test_a_turn_records_the_requested_model_and_the_model_that_answered(
     provider: FakeProvider,
 ) -> None:
     provider.answers = ["gpt-4o-2024-08-06"]
-    session = await real_litellm_manager(provider, "sample_graphs:build_single").create_session(
+    session = await real_litellm_harness(provider, "sample_graphs:build_single").create_session(
         "helper"
     )
 
@@ -182,7 +182,7 @@ async def test_a_turn_whose_calls_are_answered_by_different_models_keeps_each_ap
     provider: FakeProvider,
 ) -> None:
     provider.answers = ["gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"]
-    session = await real_litellm_manager(provider, "sample_graphs:build_two_steps").create_session(
+    session = await real_litellm_harness(provider, "sample_graphs:build_two_steps").create_session(
         "helper"
     )
 
@@ -200,7 +200,7 @@ async def test_a_turn_whose_calls_are_answered_by_different_models_keeps_each_ap
 
 async def test_calls_answered_by_the_same_model_add_up_in_one_entry(provider: FakeProvider) -> None:
     provider.answers = ["gpt-4o-2024-08-06"]
-    session = await real_litellm_manager(provider, "sample_graphs:build_two_steps").create_session(
+    session = await real_litellm_harness(provider, "sample_graphs:build_two_steps").create_session(
         "helper"
     )
 

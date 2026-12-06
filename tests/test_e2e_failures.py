@@ -11,7 +11,7 @@ import pytest
 
 from buckwheat.exceptions import NotAllowedError, SessionBusyError, TurnFailedError
 from buckwheat.messages import ToolResultPart
-from e2e_support import build_manager, make_config, open_session, tool_agent, wait_until
+from e2e_support import harness_from_config, make_config, open_session, tool_agent, wait_until
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
@@ -211,9 +211,9 @@ async def test_two_sessions_run_turns_at_the_same_time_with_their_own_histories_
         text_reply("answer", delay=0.2, prompt_tokens=10, completion_tokens=1),
         text_reply("answer", delay=0.2, prompt_tokens=20, completion_tokens=2),
     )
-    manager = build_manager(tmp_path, make_config(provider))
-    first = await manager.create_session("plain")
-    second = await manager.create_session("plain")
+    harness = harness_from_config(tmp_path, make_config(provider))
+    first = await harness.create_session("plain")
+    second = await harness.create_session("plain")
 
     turns = await asyncio.gather(first.send_turn("from first"), second.send_turn("from second"))
 
@@ -322,16 +322,16 @@ async def test_each_session_keeps_the_agent_it_was_created_with(
     tmp_path: Path, scripted: Scripted
 ) -> None:
     provider = scripted(text_reply("plain answer"), text_reply("tool answer"))
-    manager = build_manager(tmp_path, make_config(provider))
-    plain = await manager.create_session("plain")
-    assistant = await manager.create_session("assistant")
+    harness = harness_from_config(tmp_path, make_config(provider))
+    plain = await harness.create_session("plain")
+    assistant = await harness.create_session("assistant")
 
     await plain.send_turn("hi")
     await assistant.send_turn("hi")
 
     assert "tools" not in provider.requests[0]
     assert "tools" in provider.requests[1]
-    assert (await manager.get_session(plain.session_id)).session_id == plain.session_id
+    assert (await harness.get_session(plain.session_id)).session_id == plain.session_id
 
 
 async def test_the_shipped_example_config_runs_its_tool_agent_end_to_end(
@@ -344,7 +344,7 @@ async def test_the_shipped_example_config_runs_its_tool_agent_end_to_end(
     config = copy.deepcopy(EXAMPLE_CONFIG)
     for model in config["models"].values():
         model["litellm_params"] = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
-    session = await build_manager(tmp_path, config).create_session("simple_agent")
+    session = await harness_from_config(tmp_path, config).create_session("simple_agent")
 
     turn = await session.send_turn("What time is it in Kyiv?")
 

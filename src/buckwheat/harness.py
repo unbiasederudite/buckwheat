@@ -1,20 +1,23 @@
-"""The SessionManager."""
+"""The Harness."""
 
 import logging
 from collections.abc import Mapping
 
 from buckwheat.agents.base import Agent
 from buckwheat.compaction.base import Compaction
+from buckwheat.compactor import ConfiguredCompactor
 from buckwheat.exceptions import NotAllowedError
 from buckwheat.memory.base import Memory
 from buckwheat.model import Model
 from buckwheat.session import Session
 from buckwheat.tools.base import Tool
+from buckwheat.turn_runner import TurnRunner
+from buckwheat.turn_saver import TurnSaver
 
 logger = logging.getLogger(__name__)
 
 
-class SessionManager:
+class Harness:
     """The entry point that creates Sessions and gets existing ones."""
 
     def __init__(
@@ -24,10 +27,8 @@ class SessionManager:
         tools: Mapping[str, Tool],
         memory: Memory,
         compaction: Compaction | None = None,
-        *,
-        max_user_message_chars: int | None = None,
     ) -> None:
-        """Create a SessionManager.
+        """Create a Harness.
 
         Args:
             agents: The Agents, by name.
@@ -35,14 +36,15 @@ class SessionManager:
             tools: The Tools, by name.
             memory: Where Sessions are stored.
             compaction: How Session histories are shortened; no compaction if omitted.
-            max_user_message_chars: The most characters in a user message; no limit if omitted.
         """
         self._agents = agents
         self._models = models
         self._tools = tools
         self._memory = memory
-        self._compaction = compaction
-        self._max_user_message_chars = max_user_message_chars
+        self._compactor = (
+            None if compaction is None else ConfiguredCompactor(compaction, models, memory)
+        )
+        self._turn_saver = TurnSaver(memory)
 
     async def create_session(self, agent_name: str) -> Session:
         """Create an empty Session.
@@ -92,6 +94,5 @@ class SessionManager:
             self._models,
             self._tools,
             self._memory,
-            self._compaction,
-            max_user_message_chars=self._max_user_message_chars,
+            TurnRunner(agent, self._memory, self._turn_saver, self._compactor),
         )

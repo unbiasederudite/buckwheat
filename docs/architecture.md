@@ -16,7 +16,7 @@ flowchart TD
 
     subgraph Application["Your application [Container: Python]"]
         App["Your app code<br/>[Component: Python]<br/>Starts conversations"]
-        SessionManager["SessionManager<br/>[Component: Python]<br/>Creates and gets Sessions"]
+        Harness["Harness<br/>[Component: Python]<br/>Creates and gets Sessions"]
         Session["Session<br/>[Component: Python]<br/>Runs one conversation"]
         Memory["Memory<br/>[Component: Python plugin family]<br/>Stores Turns"]
         Compaction["Compaction<br/>[Component: Python plugin family]<br/>Shortens history"]
@@ -27,10 +27,10 @@ flowchart TD
     end
     Provider["Model provider<br/>[Software System]<br/>Runs language models"]
 
-    App -->|"creates and gets Sessions with"| SessionManager
+    App -->|"creates and gets Sessions with"| Harness
     App -->|"sends messages to"| Session
-    SessionManager -->|"creates"| Session
-    SessionManager -->|"creates and looks up Sessions in"| Memory
+    Harness -->|"creates"| Session
+    Harness -->|"creates and looks up Sessions in"| Memory
     Session -->|"reads and writes Turns in"| Memory
     Session -.->|"shortens history with"| Compaction
     Session -->|"runs"| Agent
@@ -112,7 +112,8 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 |---|---|
 | `__init__.py` | Public API |
 | `config.py`, `bootstrap.py` | Configuration and startup |
-| `manager.py`, `session.py` | Sessions and Turn rules |
+| `harness.py`, `session.py` | Sessions and request rules |
+| `turn_runner.py`, `turn_saver.py`, `compactor.py` | Running, storing and compacting a Turn |
 | `agents/`, `tools/`, `memory/`, `compaction/` | Plugin families: contract in `base.py`, built-ins beside it |
 | `plugin.py`, `loader.py` | Class selection and code loading |
 | `model.py` | Model calls |

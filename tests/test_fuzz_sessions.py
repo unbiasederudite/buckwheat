@@ -1,7 +1,7 @@
 """Random conversations against a provider that behaves like a real one, with the invariants.
 
-Each seed picks a configuration (windows, threshold, caps, limits) and a random run of steps:
-plain turns, tool loops, provider failures, cut-off and refused replies, over-long messages,
+Each seed picks a configuration (windows, threshold, caps) and a random run of steps:
+plain turns, tool loops, provider failures, cut-off and refused replies, long messages,
 model switches. After every step the invariants must hold. `FUZZ_SEEDS` sets how many seeds.
 """
 
@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from buckwheat.exceptions import NotAllowedError, TurnFailedError
+from buckwheat.exceptions import TurnFailedError
 from buckwheat.messages import Message
 from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
+from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import SmartProvider
 
@@ -38,7 +38,7 @@ class Setup:
     window_large: int
     threshold: float
     keep_recent_turns: int
-    max_user_message_chars: int | None
+    max_long_chars: int
     max_result_chars: int | None
     max_model_calls: int | None
     summary_failure_rate: float
@@ -70,7 +70,7 @@ def risky_setup(rng: random.Random) -> Setup:
         rng.choice([1000, 1400]),
         rng.choice([0.8, 0.9]),
         rng.choice([1, 2, 3]),
-        rng.choice([None, 400]),
+        rng.choice([400, 600]),
         rng.choice([None, 400]),
         rng.choice([None, 8]),
         rng.choice([0.0, 0.2]),
@@ -92,7 +92,7 @@ def make_step(rng: random.Random, setup: Setup, step: int) -> tuple[str, str]:
     if kind in ("fail", "cut", "filter"):
         return f"{filler} <{kind}>", kind
     if kind == "long":
-        return "L" * rng.randint(150, 600) + f"#{step}", kind
+        return "L" * rng.randint(150, setup.max_long_chars) + f"#{step}", kind
     return filler, kind
 
 
@@ -119,7 +119,6 @@ async def run_seed(
             "threshold": setup.threshold,
             "keep_recent_turns": setup.keep_recent_turns,
         }
-        limits = {"max_user_message_chars": setup.max_user_message_chars}
         tool_fields = (
             {}
             if setup.max_result_chars is None
@@ -129,12 +128,11 @@ async def run_seed(
             provider.scripted,
             agents={"assistant": agent},
             compaction=compaction,
-            limits={key: value for key, value in limits.items() if value is not None},
             tool_fields=tool_fields,
         )
         config["models"]["small"]["context_window"] = setup.window_small
         config["models"]["large"]["context_window"] = setup.window_large
-        session = await build_manager(tmp_path, config).create_session("assistant")
+        session = await harness_from_config(tmp_path, config).create_session("assistant")
         for step in range(STEPS):
             text, kind = make_step(rng, setup, step)
             model = rng.choice(["small", "large"]) if setup.switch_models else "small"
@@ -162,25 +160,12 @@ async def run_step(
     context_before = await memory.get_context_tokens(session_id)
     requests_before = len(provider.requests)
     summaries_before = provider.summary_requests
-    cap = setup.max_user_message_chars
     turn = None
-    refused = None
     failure = ""
     try:
         turn = await session.send_turn(text, requested_model_name=model)
-    except NotAllowedError as error:
-        refused = error
     except TurnFailedError as error:
         failure = str(error)
-    if refused is not None:
-        # a message over the cap is refused before anything runs, and only then
-        assert cap is not None, where
-        assert len(text) > cap, where
-        assert str(refused).startswith("Cannot send message: "), where
-        assert len(provider.requests) == requests_before, where
-        assert await session.history() == history_before, where
-        provider.stats["message over the cap"] += 1
-        return
     sent = provider.requests[requests_before:]
     stats = provider.stats
     stats["steps"] += 1
@@ -204,9 +189,6 @@ async def run_step(
             stats["cut off"] += 1
         if "withheld" in failure:
             stats["withheld"] += 1
-
-    # 1. a message over the cap is never accepted, one within it never refused
-    assert cap is None or len(text) <= cap, f"{where}: an over-long message ran"
 
     # 2. the Agent's model calls in a Turn stay within its limit (the summary is not counted)
     agent_calls = [r for r in sent if r["messages"][0]["content"] != SUMMARY_INSTRUCTIONS]
@@ -278,7 +260,6 @@ async def test_random_conversations_keep_every_invariant_and_reach_every_path(
         "context overflow",
         "cut off",
         "withheld",
-        "message over the cap",
     ):
         assert reached[path] > 0, f"the random runs never reached: {path}"
 
@@ -308,13 +289,12 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
             provider.scripted,
             agents={"assistant": agent},
             compaction=compaction,
-            limits={"max_user_message_chars": 200},
             tool_fields={"repeat": {"max_result_chars": 120}},
         )
         config["models"]["small"]["context_window"] = setup.window_small
         config["models"]["large"]["context_window"] = setup.window_large
-        manager = build_manager(tmp_path, config)
-        sessions = [await manager.create_session("assistant") for _ in range(5)]
+        harness = harness_from_config(tmp_path, config)
+        sessions = [await harness.create_session("assistant") for _ in range(5)]
 
         async def converse(session: Session, number: int) -> None:
             for step in range(6):

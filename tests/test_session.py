@@ -14,7 +14,7 @@ from buckwheat.exceptions import (
     ToolFailedError,
     TurnFailedError,
 )
-from buckwheat.manager import SessionManager
+from buckwheat.harness import Harness
 from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.messages import Message, TextPart
 from buckwheat.session import Session
@@ -34,8 +34,8 @@ from fakes import (
     ReturningAgent,
     SilentAgent,
     SlowWriteMemory,
-    make_failing_manager,
-    make_manager,
+    make_failing_harness,
+    make_harness,
     make_session,
 )
 
@@ -82,9 +82,9 @@ async def test_turn_carries_the_usage_reported_by_the_agent() -> None:
 
 
 async def test_session_usage_is_the_sum_of_its_turns() -> None:
-    manager = make_manager()
-    session = await manager.create_session("helper")
-    other = await manager.create_session("helper")
+    harness = make_harness()
+    session = await harness.create_session("helper")
+    other = await harness.create_session("helper")
 
     assert await session.usage() == Usage()
 
@@ -119,8 +119,8 @@ async def test_an_unknown_requested_model_is_rejected_and_nothing_is_stored(
 
 async def test_an_agent_whose_own_model_is_unknown_is_rejected_naming_the_model() -> None:
     lost = HELPER.model_copy(update={"model_name": "gigantic"})
-    manager = SessionManager({"lost": lost}, MODELS, {}, InMemoryMemory())
-    session = await manager.create_session("lost")
+    harness = Harness({"lost": lost}, MODELS, {}, InMemoryMemory())
+    session = await harness.create_session("lost")
 
     with pytest.raises(NotAllowedError, match="Unknown model 'gigantic'"):
         await session.send_turn("hi")
@@ -128,8 +128,8 @@ async def test_an_agent_whose_own_model_is_unknown_is_rejected_naming_the_model(
 
 async def test_agent_runs_on_the_requested_model_and_history_keeps_only_the_conversation() -> None:
     recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    manager = make_manager(recorder)
-    session = await manager.create_session("helper")
+    harness = make_harness(recorder)
+    session = await harness.create_session("helper")
 
     await session.send_turn("hi", requested_model_name="large")
 
@@ -142,31 +142,17 @@ async def test_agent_receives_the_tools_it_names() -> None:
     add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
     other = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
     recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
-    manager = make_manager(recorder, tools={"add": add, "greet": other})
-    session = await manager.create_session("helper")
+    harness = make_harness(recorder, tools={"add": add, "greet": other})
+    session = await harness.create_session("helper")
 
     await session.send_turn("hi")
 
     assert recorder.calls[0].tools == {"add": add}
 
 
-async def test_a_message_over_the_limit_is_refused_before_anything_runs() -> None:
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    memory = InMemoryMemory()
-    session = await make_manager(recorder, memory=memory, max_user_message_chars=5).create_session(
-        "helper"
-    )
-
-    with pytest.raises(NotAllowedError, match="Cannot send message: 6 characters, the limit is 5"):
-        await session.send_turn("abcdef")
-
-    assert recorder.calls == []
-    assert await memory.list_turns(session.session_id) == []
-
-
 @pytest.mark.parametrize("text", ["", "   ", "\n\t "])
 async def test_an_empty_or_blank_message_is_refused_and_nothing_is_stored(text: str) -> None:
-    session = await make_manager().create_session("helper")
+    session = await make_harness().create_session("helper")
 
     with pytest.raises(NotAllowedError, match="Cannot send message: it is empty"):
         await session.send_turn(text)
@@ -174,19 +160,11 @@ async def test_an_empty_or_blank_message_is_refused_and_nothing_is_stored(text: 
     assert await session.history() == []
 
 
-async def test_a_message_at_the_limit_runs() -> None:
-    session = await make_manager(max_user_message_chars=5).create_session("helper")
-
-    turn = await session.send_turn("abcde")
-
-    assert turn.error_message is None
-
-
 async def test_an_offered_tool_list_replaces_the_agents_tools_and_is_stored_on_the_turn() -> None:
     add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
     greet = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
     recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
-    session = await make_manager(recorder, tools={"add": add, "greet": greet}).create_session(
+    session = await make_harness(recorder, tools={"add": add, "greet": greet}).create_session(
         "helper"
     )
 
@@ -204,7 +182,7 @@ async def test_an_offered_tool_list_replaces_the_agents_tools_and_is_stored_on_t
 
 async def test_an_offered_tool_that_is_not_configured_is_not_allowed() -> None:
     recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    session = await make_manager(recorder).create_session("helper")
+    session = await make_harness(recorder).create_session("helper")
 
     with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
         await session.send_turn("hi", offered_tool_names=["gone"])
@@ -215,7 +193,7 @@ async def test_an_offered_tool_that_is_not_configured_is_not_allowed() -> None:
 
 async def test_agent_without_tool_names_receives_no_tools() -> None:
     recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    session = await make_manager(recorder).create_session("helper")
+    session = await make_harness(recorder).create_session("helper")
 
     await session.send_turn("hi")
 
@@ -224,7 +202,7 @@ async def test_agent_without_tool_names_receives_no_tools() -> None:
 
 async def test_an_agent_naming_a_tool_that_is_not_configured_is_not_allowed() -> None:
     recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["gone"])
-    session = await make_manager(recorder).create_session("helper")
+    session = await make_harness(recorder).create_session("helper")
 
     with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
         await session.send_turn("hi")
@@ -235,8 +213,8 @@ async def test_an_agent_naming_a_tool_that_is_not_configured_is_not_allowed() ->
 async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> None:
     params = {"temperature": 0.9, "max_tokens": 50}
     recorder = RecordingAgent(instructions="Be brief.", model_name="small", model_params=params)
-    manager = make_manager(recorder)
-    session = await manager.create_session("helper")
+    harness = make_harness(recorder)
+    session = await harness.create_session("helper")
 
     await session.send_turn("hi", requested_model_name="large")
     await session.send_turn("hi", requested_model_name="small")
@@ -250,10 +228,10 @@ async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> No
 
 async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> None:
     spent = Usage(input_tokens=3, output_tokens=1)
-    manager = make_failing_manager(
+    harness = make_failing_harness(
         AgentFailedError("boom"), {"test/small": Spend(usage=spent, cost=FAKE_COST)}
     )
-    session = await manager.create_session("helper")
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError, match="boom"):
         await session.send_turn("hi")
@@ -263,8 +241,8 @@ async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> 
 
 
 async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> None:
-    manager = make_failing_manager(RuntimeError("bug"))
-    session = await manager.create_session("helper")
+    harness = make_failing_harness(RuntimeError("bug"))
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError, match=r"^RuntimeError$"):
         await session.send_turn("hi")
@@ -275,9 +253,9 @@ async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> Non
 
 async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run() -> None:
     blocker = BlockingAgent(instructions="Be brief.", model_name="small")
-    manager = make_manager(blocker)
-    busy = await manager.create_session("helper")
-    other = await manager.create_session("helper")
+    harness = make_harness(blocker)
+    busy = await harness.create_session("helper")
+    other = await harness.create_session("helper")
 
     async with asyncio.timeout(5):
         first_turn_task = asyncio.create_task(busy.send_turn("one"))
@@ -297,8 +275,8 @@ async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run(
 
 async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
     agent = FailsOnceAgent(instructions="Be brief.", model_name="small")
-    manager = make_manager(agent)
-    session = await manager.create_session("helper")
+    harness = make_harness(agent)
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError):
         await session.send_turn("lost")
@@ -323,8 +301,8 @@ async def test_failure_text_names_the_exception_type_and_the_text_only_of_our_ow
 ) -> None:
     memory = InMemoryMemory()
     agent = FailingAgent(instructions="Be brief.", model_name="small", error=error)
-    manager = make_manager(agent, memory=memory)
-    session = await manager.create_session("helper")
+    harness = make_harness(agent, memory=memory)
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError) as raised:
         await session.send_turn("hi")
@@ -337,8 +315,8 @@ async def test_failure_text_names_the_exception_type_and_the_text_only_of_our_ow
 
 async def test_a_session_deleted_from_the_memory_raises_when_read() -> None:
     memory = InMemoryMemory()
-    manager = make_manager(HELPER, memory=memory)
-    session = await manager.create_session("helper")
+    harness = make_harness(HELPER, memory=memory)
+    session = await harness.create_session("helper")
     await memory.delete_session(session.session_id)
 
     with pytest.raises(SessionNotFoundError, match=session.session_id):
@@ -347,7 +325,7 @@ async def test_a_session_deleted_from_the_memory_raises_when_read() -> None:
 
 async def test_a_completed_turn_stores_the_context_its_last_model_call_ended_with() -> None:
     memory = InMemoryMemory()
-    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    session = await make_harness(HELPER, memory=memory).create_session("helper")
     assert await memory.get_context_tokens(session.session_id) is None
 
     await session.send_turn("hi")
@@ -358,11 +336,11 @@ async def test_a_completed_turn_stores_the_context_its_last_model_call_ended_wit
 
 async def test_a_turn_with_no_model_call_leaves_the_stored_context_alone() -> None:
     memory = InMemoryMemory()
-    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    session = await make_harness(HELPER, memory=memory).create_session("helper")
     await session.send_turn("works")
     stored = await memory.get_context_tokens(session.session_id)
     silent = SilentAgent(instructions="Be brief.", model_name="small")
-    same_session = await make_manager(silent, memory=memory).get_session(session.session_id)
+    same_session = await make_harness(silent, memory=memory).get_session(session.session_id)
 
     turn = await same_session.send_turn("no model needed")
 
@@ -373,7 +351,7 @@ async def test_a_turn_with_no_model_call_leaves_the_stored_context_alone() -> No
 
 async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
     memory = InMemoryMemory()
-    session = await make_manager(HELPER, memory=memory).create_session("helper")
+    session = await make_harness(HELPER, memory=memory).create_session("helper")
     await session.send_turn("works")
     stored = await memory.get_context_tokens(session.session_id)
     failing = FailingAgent(
@@ -382,7 +360,7 @@ async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
         error=RuntimeError("x"),
         spent={},
     )
-    same_session = await make_manager(failing, memory=memory).get_session(session.session_id)
+    same_session = await make_harness(failing, memory=memory).get_session(session.session_id)
 
     with pytest.raises(TurnFailedError):
         await same_session.send_turn("fails")
@@ -396,7 +374,7 @@ SPENT = {"test/small": Spend(usage=Usage(input_tokens=3, output_tokens=2), cost=
 
 async def test_a_cancelled_turn_is_stored_as_failed_with_the_spend_of_its_finished_calls() -> None:
     blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
-    session = await make_manager(blocker).create_session("helper")
+    session = await make_harness(blocker).create_session("helper")
     task = asyncio.create_task(session.send_turn("hi"))
     await blocker.started.get()
 
@@ -415,7 +393,7 @@ async def test_a_cancelled_turn_is_stored_as_failed_with_the_spend_of_its_finish
 
 async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_session() -> None:
     blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
-    session = await make_manager(blocker).create_session("helper")
+    session = await make_harness(blocker).create_session("helper")
     blocker.release.set()
     await session.send_turn("one")
     context_before = await session._memory.get_context_tokens(session.session_id)
@@ -437,7 +415,7 @@ async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_sess
 
 async def test_a_cancellation_during_a_slow_save_stops_it_and_frees_the_session() -> None:
     memory = SlowWriteMemory()
-    session = await make_manager(memory=memory).create_session("helper")
+    session = await make_harness(memory=memory).create_session("helper")
     task = asyncio.create_task(session.send_turn("first"))
     await memory.writing.wait()
 
@@ -456,7 +434,7 @@ async def test_an_agent_that_returns_no_list_of_messages_fails_the_turn_which_is
 ) -> None:
     memory = InMemoryMemory()
     agent = ReturningAgent(instructions="Be brief.", model_name="small", response=response)
-    session = await make_manager(agent, memory=memory).create_session("helper")
+    session = await make_harness(agent, memory=memory).create_session("helper")
     expected = "AgentFailedError: Cannot run agent: it did not return a list of Messages"
 
     with pytest.raises(TurnFailedError) as caught:

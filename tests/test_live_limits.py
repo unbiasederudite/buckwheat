@@ -169,12 +169,3 @@ async def test_a_summary_does_not_use_up_a_real_agents_single_call(tmp_path: Pat
     assert all(turn.error_message is None for turn in turns)
     [first, *_] = await session.history()
     assert first.text.startswith("<conversation_summary>\n")
-
-
-async def test_a_message_over_the_cap_is_refused_before_any_call_is_made(tmp_path: Path) -> None:
-    session = await open_session_of(tmp_path, agent(SINGLE), limits={"max_user_message_chars": 10})
-
-    with pytest.raises(Exception, match="Cannot send message: 11 characters, the limit is 10"):
-        await session.send_turn("x" * 11)
-
-    assert (await session.usage()).input_tokens == 0

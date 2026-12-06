@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from buckwheat.logs import TextFormatter
-from e2e_support import build_manager, make_config, print_logs, tool_agent
+from e2e_support import harness_from_config, make_config, print_logs, tool_agent
 from log_support import (
     HEAD,
     OPTIONAL,
@@ -97,7 +97,7 @@ async def test_the_text_format_has_the_same_events_and_fields_as_the_json_format
         serve(respond), agents={"assistant": tool_agent(["repeat"])}
     )
     print_logs(formatter=TextFormatter())
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    session = await harness_from_config(tmp_path, config).create_session("assistant")
     await session.send_turn("please use the tool")
 
     lines = [line for line in capsys.readouterr().err.splitlines() if line[:2] == "20"]

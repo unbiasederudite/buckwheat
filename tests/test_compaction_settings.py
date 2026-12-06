@@ -8,7 +8,7 @@ import pytest
 
 from buckwheat.exceptions import TurnFailedError
 from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
+from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import SmartProvider, provider_for
 
@@ -48,7 +48,7 @@ async def open_session(
     config["models"]["large"]["context_window"] = large or small
     if summarizer_window is not None:
         config["models"][summarizer]["context_window"] = summarizer_window
-    return await build_manager(tmp_path, config).create_session("assistant")
+    return await harness_from_config(tmp_path, config).create_session("assistant")
 
 
 async def summary_started(provider: SmartProvider, after: int) -> None:
@@ -161,7 +161,7 @@ async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_c
             },
         )
         config["models"]["small"]["litellm_model_id"] = "openai/a-model-nobody-has-heard-of"
-        session = await build_manager(tmp_path, config).create_session("plain")
+        session = await harness_from_config(tmp_path, config).create_session("plain")
 
         with pytest.raises(TurnFailedError) as caught:
             await session.send_turn("hello")

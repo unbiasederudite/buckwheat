@@ -19,7 +19,7 @@ from fakes import (
     FailingAgent,
     FakeCompaction,
     RecordingAgent,
-    make_manager,
+    make_harness,
 )
 
 WINDOWED = {
@@ -31,10 +31,10 @@ WINDOWED = {
 async def open_session(
     compaction: FakeCompaction | DropCompaction | None, memory: InMemoryMemory | None = None
 ) -> Session:
-    manager = make_manager(
+    harness = make_harness(
         HELPER, models=WINDOWED, memory=memory or InMemoryMemory(), compaction=compaction
     )
-    return await manager.create_session("helper")
+    return await harness.create_session("helper")
 
 
 async def send(session: Session, count: int) -> None:
@@ -132,7 +132,7 @@ async def test_the_turns_a_compaction_returns_take_the_place_of_all_the_turns() 
 
 async def test_the_agent_gets_the_summary_the_kept_turns_and_the_new_message() -> None:
     agent = RecordingAgent(instructions="Be brief.", model_name="small")
-    session = await make_manager(
+    session = await make_harness(
         agent, compaction=FakeCompaction(after_turns=3, keep=1)
     ).create_session("helper")
     await send(session, 3)
@@ -228,7 +228,7 @@ async def test_a_session_without_compaction_never_compacts() -> None:
 async def test_a_compaction_with_no_model_call_can_just_drop_the_old_turns() -> None:
     agent = RecordingAgent(instructions="Be brief.", model_name="small")
     memory = InMemoryMemory()
-    session = await make_manager(agent, memory=memory, compaction=DropCompaction()).create_session(
+    session = await make_harness(agent, memory=memory, compaction=DropCompaction()).create_session(
         "helper"
     )
     await send(session, 3)
@@ -253,8 +253,8 @@ async def test_after_a_compaction_the_context_is_unknown_until_a_turn_completes(
 async def test_a_turn_that_fails_after_a_compaction_leaves_the_context_unknown() -> None:
     memory = InMemoryMemory()
     compaction = FakeCompaction(after_turns=2, keep=1)
-    manager = make_manager(HELPER, memory=memory, compaction=compaction)
-    session = await manager.create_session("helper")
+    harness = make_harness(HELPER, memory=memory, compaction=compaction)
+    session = await harness.create_session("helper")
     await send(session, 2)
     failing = FailingAgent(
         instructions="Be brief.",
@@ -262,7 +262,7 @@ async def test_a_turn_that_fails_after_a_compaction_leaves_the_context_unknown()
         error=RuntimeError("x"),
         spent={},
     )
-    failing_manager = make_manager(failing, memory=memory, compaction=compaction)
+    failing_manager = make_harness(failing, memory=memory, compaction=compaction)
     same_session = await failing_manager.get_session(session.session_id)
 
     with pytest.raises(TurnFailedError):

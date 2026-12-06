@@ -37,6 +37,7 @@ Implement `description`, `input_schema` and `_call`. Example: `ShoutTool`.
 Implement every method. Example: `DictMemory`.
 
 - Raise `SessionNotFoundError` for a Session that doesn't exist.
+- Store the Turn and the `context_tokens` given to `add_turn` in one step: both or neither. Keep the stored size if `context_tokens` is `None`.
 - Return `None` from `get_context_tokens` when no size is stored.
 - Replace the Turns and clear the context size in one step in `replace_turns`.
 - Raise `SessionBusyError` from `turn_slot` if the Session is already claimed, and always release the claim. If several processes share the storage, make the claim work across them.

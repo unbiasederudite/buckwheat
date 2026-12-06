@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from buckwheat.session import Session
-from e2e_support import build_manager, make_config, tool_agent, wait_until
+from e2e_support import harness_from_config, make_config, tool_agent, wait_until
 from scripted_provider import Reply, ScriptedProvider, text_reply, tool_reply
 from tool_samples import sleeping
 
@@ -53,7 +53,9 @@ def tool_session_config(server: ScriptedProvider) -> dict[str, Any]:
 
 
 async def open_tool_session(tmp_path: Path, server: ScriptedProvider) -> Session:
-    return await build_manager(tmp_path, tool_session_config(server)).create_session("assistant")
+    return await harness_from_config(tmp_path, tool_session_config(server)).create_session(
+        "assistant"
+    )
 
 
 def tokens(turn: Any) -> tuple[int, int]:
@@ -140,9 +142,9 @@ async def test_cancelling_during_a_sync_tool_does_not_wait_for_its_thread(
 async def test_cancelling_one_session_does_not_touch_another_running_at_the_same_time(
     tmp_path: Path, provider: ScriptedProvider
 ) -> None:
-    manager = build_manager(tmp_path, tool_session_config(provider))
-    first = await manager.create_session("assistant")
-    second = await manager.create_session("assistant")
+    harness = harness_from_config(tmp_path, tool_session_config(provider))
+    first = await harness.create_session("assistant")
+    second = await harness.create_session("assistant")
     cancelled = asyncio.create_task(first.send_turn("loop please"))
     running = asyncio.create_task(second.send_turn("loop please"))
     await wait_until(lambda: len(provider.requests) >= 2)  # neither Turn can have finished

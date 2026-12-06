@@ -38,9 +38,6 @@ class Config(StrictModel):
     compaction: CompactionEntry | None = None
     """How Session histories are shortened; no compaction if not set."""
 
-    max_user_message_chars: int | None = Field(default=None, gt=0, strict=True)
-    """The most characters in a user message; no limit if not set."""
-
     @model_validator(mode="after")
     def _names_refer_to_known_models_and_tools(self) -> Self:
         for agent_name, agent in self.agents.items():

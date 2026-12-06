@@ -5,7 +5,7 @@ import logging
 import time
 from abc import abstractmethod
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, final
 
 from pydantic import Field
 
@@ -38,6 +38,7 @@ class Tool(Plugin):
     def input_schema(self) -> dict[str, Any]:
         """The JSON schema of the arguments."""
 
+    @final
     async def call(self, tool_name: str, arguments: Mapping[str, Any]) -> str:
         """Call the Tool, applying its limits.
 

@@ -1,6 +1,7 @@
 # Buckwheat
 
 [![CI](https://github.com/unbiasederudite/buckwheat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/unbiasederudite/buckwheat/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/buckwheat)](https://pypi.org/project/buckwheat/)
 
 A multi-framework agent harness library for Python.
 

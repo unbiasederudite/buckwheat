@@ -15,8 +15,8 @@ from buckwheat.agents.base import Agent
 from buckwheat.compaction.base import Compaction
 from buckwheat.cost import Cost
 from buckwheat.exceptions import ConfigError
+from buckwheat.harness import Harness
 from buckwheat.ledger import SpendLedger
-from buckwheat.manager import SessionManager
 from buckwheat.memory.base import Memory
 from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.messages import Message, TextPart
@@ -88,10 +88,12 @@ class SlowWriteMemory(InMemoryMemory):
 
     writing: asyncio.Event = Field(default_factory=asyncio.Event)
 
-    async def add_turn(self, session_id: str, turn: Turn) -> None:
+    async def add_turn(
+        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
+    ) -> None:
         self.writing.set()
         await asyncio.sleep(0.05)
-        await super().add_turn(session_id, turn)
+        await super().add_turn(session_id, turn, context_tokens=context_tokens)
 
 
 class ReturningAgent(Agent):
@@ -289,7 +291,7 @@ class FakeCompaction(Compaction):
     after_turns: int = 4
     keep: int = 2
     summary_text: str = "SUMMARY"
-    error: Exception | None = None
+    error: BaseException | None = None
     trigger_error: Exception | None = None
     calls: list[tuple[int | None, list[Turn], int | None]] = Field(default_factory=list)
     compacted_with: list[Model] = Field(default_factory=list)
@@ -349,37 +351,35 @@ def cause_name(record: logging.LogRecord) -> str:
     return type(error if error.__cause__ is None else error.__cause__).__name__
 
 
-def make_manager(
+def make_harness(
     agent: Agent = HELPER,
     *,
     models: Mapping[str, Model] = MODELS,
     tools: Mapping[str, Tool] | None = None,
     memory: Memory | None = None,
     compaction: Compaction | None = None,
-    max_user_message_chars: int | None = None,
-) -> SessionManager:
-    """Make a SessionManager with one Agent, named `helper`."""
-    return SessionManager(
+) -> Harness:
+    """Make a Harness with one Agent, named `helper`."""
+    return Harness(
         {"helper": agent},
         models,
         {} if tools is None else tools,
         InMemoryMemory() if memory is None else memory,
         compaction,
-        max_user_message_chars=max_user_message_chars,
     )
 
 
 async def make_session() -> Session:
-    """Create a Session of the `helper` Agent in a SessionManager whose Agent echoes."""
-    return await make_manager().create_session("helper")
+    """Create a Session of the `helper` Agent in a Harness whose Agent echoes."""
+    return await make_harness().create_session("helper")
 
 
-def make_failing_manager(error: Exception, spent: dict[str, Spend] | None = None) -> SessionManager:
-    """Make a SessionManager whose Agent records any given spend and then fails with the error."""
+def make_failing_harness(error: Exception, spent: dict[str, Spend] | None = None) -> Harness:
+    """Make a Harness whose Agent records any given spend and then fails with the error."""
     agent = FailingAgent(
         instructions="Be brief.", model_name="small", error=error, spent=spent or {}
     )
-    return make_manager(agent)
+    return make_harness(agent)
 
 
 def litellm_tool_call(

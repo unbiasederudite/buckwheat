@@ -4,8 +4,8 @@ How to use the library once it's set up. To set it up, follow the [quick start](
 
 ## Conversations
 
-- `await manager.create_session("simple_agent")` creates a Session with the Agent of that name. A Session keeps its Agent for its whole life.
-- `await manager.get_session(session_id)` gets an existing Session. A Session's id is `session.session_id`.
+- `await harness.create_session("simple_agent")` creates a Session with the Agent of that name. A Session keeps its Agent for its whole life.
+- `await harness.get_session(session_id)` gets an existing Session. A Session's id is `session.session_id`.
 - `await session.send_turn(text)` sends a message and returns a `Turn`. Its `response_messages` hold the reply; the last one's `text` is the answer.
 - To use another Model or other Tools for one Turn, pass `requested_model_name` or `offered_tool_names` to `send_turn`. Any configured Model or Tool works; an empty list means no Tools.
 - `await session.history()` returns the Messages of the conversation, without failed Turns.
@@ -23,7 +23,7 @@ Loading the configuration and holding conversations can raise these errors. All 
 | Error | Meaning |
 |---|---|
 | `ConfigError` | The configuration file can't be read or is invalid, or a plugin's startup check failed. |
-| `NotAllowedError` | An Agent, Model or Tool name is unknown, or the message is blank or longer than `max_user_message_chars`. |
+| `NotAllowedError` | An Agent, Model or Tool name is unknown, a Tool is listed twice, or the message is blank. |
 | `SessionNotFoundError` | The Session doesn't exist. |
 | `SessionBusyError` | The Session is already running a Turn. |
 | `TurnFailedError` | A Turn failed after it started. The error that caused it is in `__cause__`. |
@@ -53,7 +53,7 @@ The Agent's `entrypoint` names a function that builds the graph: `build_graph(ll
 
 ## Logging
 
-The library logs through Python's `logging` module, under the `buckwheat` logger. Nothing is printed until you add a handler. Add it before `build_session_manager` to also see the `startup` event.
+The library logs through Python's `logging` module, under the `buckwheat` logger. Nothing is printed until you add a handler. Add it before `build_harness` to also see the `startup` event.
 
 ```python
 import logging
@@ -70,7 +70,7 @@ logging.getLogger("LiteLLM").setLevel("WARNING")  # LiteLLM's DEBUG logs contain
 
 | Event | Logged when |
 |---|---|
-| `startup` | `build_session_manager` has built the SessionManager |
+| `startup` | `build_harness` has built the Harness |
 | `session_created` | A Session was created |
 | `turn_finished` | A Turn ended |
 | `compaction_finished` | A compaction ended |

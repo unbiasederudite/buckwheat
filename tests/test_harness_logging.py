@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
 from config_support import VALID, write_config
 from log_support import events
@@ -16,7 +16,7 @@ async def test_startup_says_what_was_built_by_name(
 ) -> None:
     caplog.set_level(logging.INFO, logger="buckwheat")
 
-    build_session_manager(load_config(write_config(tmp_path, VALID)))
+    build_harness(load_config(write_config(tmp_path, VALID)))
 
     found = events(caplog)["startup"]
     assert found.name == "buckwheat.bootstrap"
@@ -30,11 +30,11 @@ async def test_startup_says_what_was_built_by_name(
 async def test_a_new_session_is_logged_with_its_id_and_agent(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    manager = build_session_manager(load_config(write_config(tmp_path, VALID)))
+    harness = build_harness(load_config(write_config(tmp_path, VALID)))
     caplog.set_level(logging.INFO, logger="buckwheat")
 
-    session = await manager.create_session("helper")
+    session = await harness.create_session("helper")
 
     found = events(caplog)["session_created"]
-    assert found.name == "buckwheat.manager"
+    assert found.name == "buckwheat.harness"
     assert (found.session_id, found.agent_name) == (session.session_id, "helper")  # type: ignore[attr-defined]

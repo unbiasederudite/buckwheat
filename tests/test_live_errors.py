@@ -18,7 +18,7 @@ from buckwheat.exceptions import (
     TurnFailedError,
 )
 from buckwheat.session import Session
-from e2e_support import SINGLE, build_manager, tool_agent
+from e2e_support import SINGLE, harness_from_config, tool_agent
 from fakes import cause_name
 from live_support import LIVE, PARAMS, live_config, open_live_session, tool_results
 
@@ -79,10 +79,9 @@ def check_failed(
 
 
 async def test_a_refused_request_names_what_is_wrong_and_costs_nothing(tmp_path: Path) -> None:
-    session = await open_live_session(tmp_path, limits={"max_user_message_chars": 5})
+    session = await open_live_session(tmp_path)
     cases: list[tuple[dict[str, Any], str]] = [
         ({"text": "  "}, "Cannot send message: it is empty"),
-        ({"text": "123456"}, "Cannot send message: 6 characters, the limit is 5"),
         ({"text": "hi", "requested_model_name": "nope"}, "Unknown model 'nope'"),
         ({"text": "hi", "offered_tool_names": ["nope"]}, "Unknown tool 'nope'"),
     ]
@@ -97,12 +96,12 @@ async def test_a_refused_request_names_what_is_wrong_and_costs_nothing(tmp_path:
 
 
 async def test_an_unknown_agent_or_session_is_named(tmp_path: Path) -> None:
-    manager = build_manager(tmp_path, live_config())
+    harness = harness_from_config(tmp_path, live_config())
 
     with pytest.raises(NotAllowedError) as unknown_agent:
-        await manager.create_session("nope")
+        await harness.create_session("nope")
     with pytest.raises(SessionNotFoundError) as unknown_session:
-        await manager.get_session("nope")
+        await harness.get_session("nope")
 
     assert str(unknown_agent.value) == "Unknown agent 'nope'"
     assert str(unknown_session.value) == "Session 'nope' not found"

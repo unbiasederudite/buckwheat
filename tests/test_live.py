@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 
 from buckwheat.agents.langgraph import LangGraphAgent
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.manager import SessionManager
+from buckwheat.harness import Harness
 from buckwheat.messages import ToolResultPart
 from buckwheat.model import Model
 from buckwheat.tools.base import Tool
-from fakes import make_manager
+from fakes import make_harness
 from live_support import LIVE
 
 pytestmark = LIVE
@@ -31,20 +31,20 @@ AGENT = LangGraphAgent(
 
 
 @pytest.fixture
-def manager() -> SessionManager:
+def harness() -> Harness:
     models = {
         "live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS),
         "bogus": Model(
             litellm_model_id="openai/this-model-does-not-exist", litellm_params=LIVE_PARAMS
         ),
     }
-    return make_manager(AGENT, models=models)
+    return make_harness(AGENT, models=models)
 
 
 async def test_a_real_turn_returns_a_response_message_and_counts_tokens(
-    manager: SessionManager,
+    harness: Harness,
 ) -> None:
-    session = await manager.create_session("helper")
+    session = await harness.create_session("helper")
 
     turn = await session.send_turn("Reply with the single word: pong.")
 
@@ -57,8 +57,8 @@ async def test_a_real_turn_returns_a_response_message_and_counts_tokens(
     assert turn.cost.usd > 0
 
 
-async def test_later_turns_see_earlier_ones(manager: SessionManager) -> None:
-    session = await manager.create_session("helper")
+async def test_later_turns_see_earlier_ones(harness: Harness) -> None:
+    session = await harness.create_session("helper")
     await session.send_turn("Hi, I'm Ada.")
 
     turn = await session.send_turn("What is my name?")
@@ -67,9 +67,9 @@ async def test_later_turns_see_earlier_ones(manager: SessionManager) -> None:
 
 
 async def test_an_unknown_model_fails_the_turn_without_touching_history(
-    manager: SessionManager,
+    harness: Harness,
 ) -> None:
-    session = await manager.create_session("helper")
+    session = await harness.create_session("helper")
     await session.send_turn("Reply with the single word: pong.")
     before = await session.history()
 
@@ -79,7 +79,7 @@ async def test_an_unknown_model_fails_the_turn_without_touching_history(
     assert await session.history() == before
 
 
-async def test_a_session_manager_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
+async def test_a_harness_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
     config_data = {
         "memory": {"type": "in_memory"},
         "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
@@ -87,8 +87,8 @@ async def test_a_session_manager_built_from_a_config_file_runs_a_real_turn(tmp_p
     }
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config_data))
-    manager = build_session_manager(load_config(config_path))
-    session = await manager.create_session("helper")
+    harness = build_harness(load_config(config_path))
+    session = await harness.create_session("helper")
 
     turn = await session.send_turn("Reply with the single word: pong.")
 
@@ -107,7 +107,7 @@ async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:
     models = {"live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)}
     path = "examples.quick_start.tools:current_time"
     tools = {"current_time": Tool.build_plugin({"type": "python", "path": path})}
-    session = await make_manager(agent, models=models, tools=tools).create_session("helper")
+    session = await make_harness(agent, models=models, tools=tools).create_session("helper")
 
     turn = await session.send_turn("What time is it in UTC right now?")
 

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from e2e_support import build_manager, tool_agent
+from e2e_support import harness_from_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from live_support import (
     LIVE,
@@ -163,9 +163,9 @@ async def test_parallel_threads_are_all_counted_against_one_call(tmp_path: Path)
             "entrypoint": "sample_graphs:build_parallel_sync",
         },
     }
-    manager = build_manager(tmp_path, live_config(agents=agents))
-    single = await (await manager.create_session("single")).send_turn("Say hello.")
-    parallel = await (await manager.create_session("parallel")).send_turn("Say hello.")
+    harness = harness_from_config(tmp_path, live_config(agents=agents))
+    single = await (await harness.create_session("single")).send_turn("Say hello.")
+    parallel = await (await harness.create_session("parallel")).send_turn("Say hello.")
 
     assert parallel.usage.input_tokens == 2 * single.usage.input_tokens
     assert len(parallel.spend) == 1
@@ -214,9 +214,9 @@ async def test_a_rejected_api_key_fails_the_turn_and_the_session_goes_on(tmp_pat
 
 
 async def test_two_sessions_run_turns_at_the_same_time_with_separate_spend(tmp_path: Path) -> None:
-    manager = build_manager(tmp_path, live_config())
-    first = await manager.create_session("plain")
-    second = await manager.create_session("plain")
+    harness = harness_from_config(tmp_path, live_config())
+    first = await harness.create_session("plain")
+    second = await harness.create_session("plain")
 
     turns = await asyncio.gather(
         first.send_turn("Reply with the single word: alpha."),
@@ -262,8 +262,8 @@ async def test_non_ascii_text_goes_through_a_real_model_and_tool(tmp_path: Path)
 async def test_the_shipped_example_config_runs_its_tool_agent_with_a_real_model(
     tmp_path: Path,
 ) -> None:
-    manager = build_manager(tmp_path, copy.deepcopy(EXAMPLE_CONFIG))
-    session = await manager.create_session("simple_agent")
+    harness = harness_from_config(tmp_path, copy.deepcopy(EXAMPLE_CONFIG))
+    session = await harness.create_session("simple_agent")
 
     turn = await session.send_turn("What time is it in UTC right now? Use the tool.")
 
@@ -289,7 +289,7 @@ async def test_a_long_conversation_is_summarized_and_the_model_still_knows_the_s
         "keep_recent_turns": 1,
     }
     config = live_config(compaction=compaction, context_window=120)
-    session = await build_manager(tmp_path, config).create_session("plain")
+    session = await harness_from_config(tmp_path, config).create_session("plain")
 
     await session.send_turn("My name is Ada and my favorite number is 42. Reply with: ok.")
     for word in ("one", "two", "three", "four"):

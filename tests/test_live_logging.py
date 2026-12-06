@@ -40,7 +40,7 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
     ours = [
         r
         for r in caplog.records
-        if r.name in {"buckwheat.session", "buckwheat.model", "buckwheat.tools.base"}
+        if r.name in {"buckwheat.turn_saver", "buckwheat.model", "buckwheat.tools.base"}
     ]
     assert {r.turn_id for r in ours} == {finished.turn_id}  # type: ignore[attr-defined]
 

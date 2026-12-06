@@ -1,11 +1,11 @@
 # Configuration
 
-The configuration is a JSON file that describes your Models, Tools, Agents, Memory and optional Compaction. Load it with `load_config("config.json")`, or use `Config.model_validate(values)` for a dictionary, and pass the result to `build_session_manager`.
+The configuration is a JSON file that describes your Models, Tools, Agents, Memory and optional Compaction. Load it with `load_config("config.json")`, or use `Config.model_validate(values)` for a dictionary, and pass the result to `build_harness`.
 
 - **Load only trusted configurations:** they name code that is imported and run.
 - Put provider API keys in environment variables, such as `OPENAI_API_KEY`, not in the configuration. [LiteLLM's provider pages](https://docs.litellm.ai/docs/providers) list each provider's variables and model ids. The library doesn't load `.env` files, but LiteLLM may; set `LITELLM_MODE=PRODUCTION` to stop it.
 - Unknown keys are rejected. An invalid dictionary raises Pydantic's `ValidationError` instead of a [`ConfigError`](usage.md#errors).
-- `build_session_manager` checks the plugins' settings, such as code paths. It doesn't check API keys, model ids or context windows: those fail at the first Turn that needs them.
+- `build_harness` checks the plugins' settings, such as code paths. It doesn't check API keys, model ids or context windows: those fail at the first Turn that needs them.
 
 ## Example
 
@@ -22,7 +22,6 @@ In the tables below, **required** means you must set the key. **not set** means 
 | `tools` | object | `{}` | The Tools, each under a name you choose. |
 | `agents` | object | required | The Agents, each under a name you choose. |
 | `compaction` | object | not set | How Session histories are shortened; no compaction if not set. |
-| `max_user_message_chars` | integer, above 0 | not set | The most characters in a user message; no limit if not set. |
 
 You choose the names under `models`, `tools` and `agents`. Settings such as `model_name` and `tool_names` refer to them, and an unknown name is rejected when the configuration loads.
 

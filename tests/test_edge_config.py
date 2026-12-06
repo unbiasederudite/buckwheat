@@ -45,7 +45,6 @@ def load(tmp_path: Path, where: str, field: str, value: object) -> None:
 
 INTEGER_SETTINGS = [
     ("tool", "max_result_chars"),
-    ("config", "max_user_message_chars"),
     ("agent", "max_model_calls"),
     ("model", "context_window"),
     ("compaction", "keep_recent_turns"),
@@ -123,7 +122,6 @@ MARKER = "ZZ-MARKER-ZZ"
 EXAMPLE = json.loads(
     (Path(__file__).parent.parent / "examples" / "quick_start" / "config.json").read_text()
 )
-EXAMPLE["max_user_message_chars"] = 10000
 EXAMPLE["models"]["gpt-4o-mini"]["context_window"] = 128000
 EXAMPLE["tools"]["current_time"].update(timeout=10, max_result_chars=1000)
 # The keys whose value is the name of something: an error repeats it so that a typo can be seen.
@@ -170,13 +168,13 @@ def planted(path: tuple[Any, ...], value: object) -> dict[str, Any]:
 def test_a_bad_value_is_never_repeated_unless_it_is_a_name(
     tmp_path: Path, path: tuple[Any, ...], value: object
 ) -> None:
-    from buckwheat.bootstrap import build_session_manager
+    from buckwheat.bootstrap import build_harness
 
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(planted(path, value)))
 
     try:
-        build_session_manager(load_config(config_path))
+        build_harness(load_config(config_path))
     except ConfigError as error:
         message = str(error)
     else:

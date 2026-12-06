@@ -47,8 +47,13 @@ class InMemoryMemory(Memory):
         del self._sessions[session_id]
 
     @override
-    async def add_turn(self, session_id: str, turn: Turn) -> None:
-        self._find(session_id).turns.append(turn)
+    async def add_turn(
+        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
+    ) -> None:
+        stored = self._find(session_id)
+        stored.turns.append(turn)
+        if context_tokens is not None:
+            stored.context_tokens = context_tokens
 
     @override
     async def list_turns(self, session_id: str) -> list[Turn]:
@@ -59,10 +64,6 @@ class InMemoryMemory(Memory):
         stored = self._find(session_id)
         stored.turns = list(turns)
         stored.context_tokens = None
-
-    @override
-    async def set_context_tokens(self, session_id: str, context_tokens: int) -> None:
-        self._find(session_id).context_tokens = context_tokens
 
     @override
     async def get_context_tokens(self, session_id: str) -> int | None:

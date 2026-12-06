@@ -1,7 +1,7 @@
 """A multi-framework agent harness library for Python."""
 
 from buckwheat.agents.base import Agent
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.compaction.base import Compaction
 from buckwheat.config import Config, load_config
 from buckwheat.cost import Cost
@@ -17,9 +17,9 @@ from buckwheat.exceptions import (
     ToolFailedError,
     TurnFailedError,
 )
+from buckwheat.harness import Harness
 from buckwheat.ledger import SpendLedger
 from buckwheat.logs import JsonFormatter, TextFormatter
-from buckwheat.manager import SessionManager
 from buckwheat.memory.base import Memory
 from buckwheat.messages import Message, Part, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import Model
@@ -39,6 +39,7 @@ __all__ = [
     "Config",
     "ConfigError",
     "Cost",
+    "Harness",
     "JsonFormatter",
     "Memory",
     "Message",
@@ -49,7 +50,6 @@ __all__ = [
     "Plugin",
     "Session",
     "SessionBusyError",
-    "SessionManager",
     "SessionNotFoundError",
     "Spend",
     "SpendLedger",
@@ -62,6 +62,6 @@ __all__ = [
     "Turn",
     "TurnFailedError",
     "Usage",
-    "build_session_manager",
+    "build_harness",
     "load_config",
 ]

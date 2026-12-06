@@ -25,7 +25,7 @@ from fakes import (
     FakeCompaction,
     SlowWriteMemory,
     cause_name,
-    make_manager,
+    make_harness,
 )
 from log_support import events
 
@@ -41,7 +41,9 @@ class UnreadableMemory(InMemoryMemory):
 
 
 class UnsavableMemory(InMemoryMemory):
-    async def add_turn(self, session_id: str, turn: Turn) -> None:
+    async def add_turn(
+        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
+    ) -> None:
         msg = "the database is down"
         raise RuntimeError(msg)
 
@@ -53,7 +55,7 @@ class UnreplaceableMemory(InMemoryMemory):
 
 
 async def make_session(**options: object) -> Session:
-    return await make_manager(**options).create_session("helper")  # type: ignore[arg-type]
+    return await make_harness(**options).create_session("helper")  # type: ignore[arg-type]
 
 
 async def test_a_completed_turn_logs_one_event_when_it_ends(
@@ -66,7 +68,7 @@ async def test_a_completed_turn_logs_one_event_when_it_ends(
 
     [finished] = caplog.records
     assert finished.getMessage() == "turn_finished"
-    assert (finished.levelno, finished.name) == (logging.INFO, "buckwheat.session")
+    assert (finished.levelno, finished.name) == (logging.INFO, "buckwheat.turn_saver")
     assert finished.status == "completed"  # type: ignore[attr-defined]
     assert finished.requested_model_id == "test/small"  # type: ignore[attr-defined]
     assert finished.input_tokens == FAKE_USAGE.input_tokens  # type: ignore[attr-defined]
@@ -249,7 +251,7 @@ async def test_a_compaction_is_logged_with_the_turns_before_and_after(
     await session.send_turn("turn 3")
 
     done = events(caplog)["compaction_finished"]
-    assert (done.levelno, done.name) == (logging.INFO, "buckwheat.session")
+    assert (done.levelno, done.name) == (logging.INFO, "buckwheat.compactor")
     assert done.status == "completed"  # type: ignore[attr-defined]
     assert (done.turns_before, done.turns_after) == (3, 2)  # type: ignore[attr-defined]
     dropped = ("context_tokens", "context_window", "requested_model_id")

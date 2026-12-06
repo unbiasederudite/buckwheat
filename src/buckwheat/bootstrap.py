@@ -1,22 +1,22 @@
-"""The builder of a SessionManager."""
+"""The builder of a Harness."""
 
 import logging
 
 from buckwheat.config import Config
 from buckwheat.exceptions import ConfigError, describe_error
-from buckwheat.manager import SessionManager
+from buckwheat.harness import Harness
 
 logger = logging.getLogger(__name__)
 
 
-def build_session_manager(config: Config) -> SessionManager:
-    """Build a SessionManager from a Config.
+def build_harness(config: Config) -> Harness:
+    """Build a Harness from a Config.
 
     Args:
         config: The validated Config.
 
     Returns:
-        The new SessionManager.
+        The new Harness.
 
     Raises:
         ConfigError: If a plugin fails its setup check.
@@ -37,11 +37,10 @@ def build_session_manager(config: Config) -> SessionManager:
             "memory": type(config.memory).__name__,
         },
     )
-    return SessionManager(
+    return Harness(
         config.agents,
         config.models,
         config.tools,
         config.memory,
         config.compaction,
-        max_user_message_chars=config.max_user_message_chars,
     )

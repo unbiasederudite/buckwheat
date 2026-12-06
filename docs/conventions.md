@@ -9,7 +9,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - The configuration key that selects a plugin is `type`; a variable that holds it is `type_name`.
 - A message object is named after its role: `user_message`, `response_messages`. An error's text is `error_message`, and an exception object is `error`.
 - A value with a unit names it: `input_tokens`, `max_result_chars`, `usd`. `timeout` is in seconds and `context_window` in tokens.
-- A limit on a count starts with `max_`: `max_model_calls`, `max_user_message_chars`.
+- A limit on a count starts with `max_`: `max_model_calls`, `max_result_chars`.
 - A value whose role matters says it: `requested_model_name` was asked for, `offered_tool_names` were made available, and `answered_model_id` is the model that replied.
 - A boolean field starts with `is_`: `is_error`.
 - Only fields passed to LiteLLM start with `litellm_`. Model arguments set by an Agent or a Compaction are `model_params`.

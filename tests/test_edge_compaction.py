@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
+from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
@@ -36,7 +36,7 @@ async def session_with_windows(
     )
     full["models"]["small"]["context_window"] = small
     full["models"]["large"]["context_window"] = large
-    return await build_manager(tmp_path, full).create_session("assistant")
+    return await harness_from_config(tmp_path, full).create_session("assistant")
 
 
 async def test_the_window_of_the_model_the_turn_asks_for_decides_when_to_compact(

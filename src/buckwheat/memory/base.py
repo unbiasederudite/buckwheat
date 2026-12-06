@@ -59,12 +59,16 @@ class Memory(Plugin):
         """
 
     @abstractmethod
-    async def add_turn(self, session_id: str, turn: Turn) -> None:
-        """Append a Turn to a Session.
+    async def add_turn(
+        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
+    ) -> None:
+        """Append a Turn to a Session and set the size of its context, in one step.
 
         Args:
             session_id: The id of the Session.
             turn: The Turn to append.
+            context_tokens: The size of the context in tokens after the Turn; the stored size
+                is kept if omitted.
 
         Raises:
             SessionNotFoundError: If the Session does not exist.
@@ -91,18 +95,6 @@ class Memory(Plugin):
         Args:
             session_id: The id of the Session.
             turns: The new Turns, oldest first.
-
-        Raises:
-            SessionNotFoundError: If the Session does not exist.
-        """
-
-    @abstractmethod
-    async def set_context_tokens(self, session_id: str, context_tokens: int) -> None:
-        """Set the size of a Session's context.
-
-        Args:
-            session_id: The id of the Session.
-            context_tokens: The size of the context in tokens.
 
         Raises:
             SessionNotFoundError: If the Session does not exist.

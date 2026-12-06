@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from buckwheat.exceptions import NotAllowedError, TurnFailedError
-from e2e_support import TOOL_LOOP, build_manager, make_config, tool_agent
+from buckwheat.exceptions import TurnFailedError
+from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import provider_for
 
@@ -44,7 +44,7 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
             tool_fields=fields,
         )
         config["models"]["small"]["context_window"] = window
-        session = await build_manager(tmp_path, config).create_session("assistant")
+        session = await harness_from_config(tmp_path, config).create_session("assistant")
         for n in range(3):
             await session.send_turn(f"tell me something about the number {n} please")
         summaries_before = provider.summary_requests
@@ -84,42 +84,5 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
         # a failed Turn's message is not in the history
         history_text = [m.text for m in await session.history()]
         assert (text in history_text) == (not too_many)
-    finally:
-        provider.close()
-
-
-@pytest.mark.parametrize("message_cap", [None, 30])
-async def test_a_message_over_the_cap_is_refused_while_a_summary_is_due(
-    tmp_path: Path, message_cap: int | None
-) -> None:
-    provider = provider_for(300, 300)
-    try:
-        config = make_config(
-            provider.scripted,
-            agents={"assistant": tool_agent(["repeat"], TOOL_LOOP)},
-            compaction={
-                "type": "summarize",
-                "model_name": "small",
-                "instructions": SUMMARY_INSTRUCTIONS,
-                "threshold": 0.2,
-                "keep_recent_turns": 1,
-            },
-            limits={} if message_cap is None else {"max_user_message_chars": message_cap},
-        )
-        config["models"]["small"]["context_window"] = 300
-        session = await build_manager(tmp_path, config).create_session("assistant")
-        for n in range(3):
-            await session.send_turn(f"about number {n}")
-        requests_before = len(provider.requests)
-
-        long = "x" * 31
-        if message_cap is None:
-            await session.send_turn(long)
-            assert len(provider.requests) > requests_before
-        else:
-            with pytest.raises(NotAllowedError, match="31 characters, the limit is 30"):
-                await session.send_turn(long)
-            # refused before anything ran: not even the summary was asked for
-            assert len(provider.requests) == requests_before
     finally:
         provider.close()

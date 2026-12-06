@@ -3,13 +3,13 @@
 import asyncio
 from pathlib import Path
 
-from buckwheat import build_session_manager, load_config
+from buckwheat import build_harness, load_config
 
 
 async def main() -> None:
     """Ask the example Agent two questions and print its replies, the tokens and the cost."""
-    manager = build_session_manager(load_config(Path(__file__).parent / "config.json"))
-    session = await manager.create_session("simple_agent")
+    harness = build_harness(load_config(Path(__file__).parent / "config.json"))
+    session = await harness.create_session("simple_agent")
 
     turn = await session.send_turn("What time is it in Vienna?")
     print(turn.response_messages[-1].text)

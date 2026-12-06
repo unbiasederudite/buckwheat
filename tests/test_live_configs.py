@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
 from buckwheat.exceptions import ConfigError, TurnFailedError
 from buckwheat.turn import Turn
@@ -31,7 +31,7 @@ def tool_names_called(turn: Turn) -> list[str]:
 async def test_the_shipped_example_config_runs_a_real_tool_turn_and_remembers_it(
     tmp_path: Path,
 ) -> None:
-    session = await build_session_manager(load_config(EXAMPLE)).create_session("simple_agent")
+    session = await build_harness(load_config(EXAMPLE)).create_session("simple_agent")
 
     first = await session.send_turn("Use the current_time tool for UTC. Reply with only the year.")
     second = await session.send_turn("What did I just ask you for? Answer in five words.")
@@ -97,15 +97,6 @@ async def test_the_example_compaction_block_summarizes_a_long_chat_and_keeps_the
 
 
 # --- limits from the file ---
-
-
-async def test_a_message_over_the_file_cap_is_refused_before_any_call(tmp_path: Path) -> None:
-    session = await open_config_session(tmp_path, example_config(max_user_message_chars=10))
-
-    with pytest.raises(Exception, match="Cannot send message: 11 characters, the limit is 10"):
-        await session.send_turn("x" * 11)
-
-    assert (await session.usage()).input_tokens == 0
 
 
 async def test_a_blank_message_is_refused_before_any_call(tmp_path: Path) -> None:
@@ -247,7 +238,6 @@ BAD_CONFIGS = [
     ("tool cap zero", tool_with(max_result_chars=0), "max_result_chars"),
     ("tool cap text", tool_with(max_result_chars=SECRET), "max_result_chars"),
     ("tool cap float", tool_with(max_result_chars=2.5), "max_result_chars"),
-    ("message cap text", bad(max_user_message_chars=SECRET), "max_user_message_chars"),
     ("the old global tool cap is gone", bad(max_tool_result_chars=100), "max_tool_result_chars"),
     (
         "tool timeout zero",
@@ -323,7 +313,7 @@ def test_a_bad_config_is_refused_before_any_call_and_never_echoes_a_value(
     path.write_text(json.dumps(data))
 
     with pytest.raises(ConfigError) as caught:
-        build_session_manager(load_config(path))
+        build_harness(load_config(path))
 
     assert mentions in str(caught.value)
     assert SECRET not in str(caught.value)

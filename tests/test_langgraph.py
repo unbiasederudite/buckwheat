@@ -17,7 +17,7 @@ from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
 from buckwheat.usage import Usage
-from fakes import costs, fake_litellm, litellm_reply, make_manager, usages
+from fakes import costs, fake_litellm, litellm_reply, make_harness, usages
 
 UNUSED_MODEL = Model(litellm_model_id="x/y")
 SINGLE = "sample_graphs:build_single"
@@ -310,8 +310,8 @@ async def test_a_node_that_fails_after_a_model_call_keeps_the_tokens_it_spent() 
 async def test_a_failed_turn_is_stored_with_the_tokens_spent_before_the_failure() -> None:
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "ok"})
     agent = make_langgraph_agent("sample_graphs:build_fails_after_a_call")
-    manager = make_manager(agent, models={"small": model})
-    session = await manager.create_session("helper")
+    harness = make_harness(agent, models={"small": model})
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError):
         await session.send_turn("hi")
@@ -371,8 +371,8 @@ async def test_the_agents_model_params_reach_the_request_over_the_models_own(
         litellm_model_id="openai/gpt-4o", litellm_params={"temperature": 1.0, "timeout": 30}
     )
     agent = make_langgraph_agent(model_params={"temperature": 0.1})
-    manager = make_manager(agent, models={"small": model})
-    session = await manager.create_session("helper")
+    harness = make_harness(agent, models={"small": model})
+    session = await harness.create_session("helper")
 
     await session.send_turn("hi")
 
@@ -386,8 +386,8 @@ async def test_a_param_the_model_does_not_support_fails_the_turn_instead_of_bein
         litellm_model_id="openai/o3-mini", litellm_params={"api_base": "http://127.0.0.1:9"}
     )
     agent = make_langgraph_agent(model_params={"temperature": 0.1})
-    manager = make_manager(agent, models={"small": model})
-    session = await manager.create_session("helper")
+    harness = make_harness(agent, models={"small": model})
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError, match=r"\(Caused by UnsupportedParamsError\)$") as raised:
         await session.send_turn("hi")
@@ -400,8 +400,8 @@ async def test_a_param_the_model_does_not_support_fails_the_turn_instead_of_bein
 async def test_provider_error_fails_the_turn_and_leaves_history_unchanged() -> None:
     refusal = AuthenticationError(message="bad key", llm_provider="openai", model="gpt-4o")
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": refusal})
-    manager = make_manager(make_langgraph_agent(), models={"small": model})
-    session = await manager.create_session("helper")
+    harness = make_harness(make_langgraph_agent(), models={"small": model})
+    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError, match=r"\(Caused by AuthenticationError\)$") as raised:
         await session.send_turn("hi")

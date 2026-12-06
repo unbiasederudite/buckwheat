@@ -10,8 +10,8 @@ from buckwheat.compaction.summarize import SummarizeCompaction
 from buckwheat.exceptions import TurnFailedError
 from buckwheat.model import Model
 from buckwheat.plugin import Plugin
-from e2e_support import build_manager, make_config, print_logs, tool_agent
-from fakes import FailingAgent, make_manager
+from e2e_support import harness_from_config, make_config, print_logs, tool_agent
+from fakes import FailingAgent, make_harness
 from log_support import (
     TOOL_SECRET,
     Outcome,
@@ -35,7 +35,7 @@ async def tool_raises(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     server = serve(respond)
     config = make_config(server, agents={"assistant": tool_agent(["leaks_secret"])})
     print_logs()
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    session = await harness_from_config(tmp_path, config).create_session("assistant")
     await session.send_turn("go")
     return Outcome(
         TOOL_SECRET, "", await stored_error(session), model_input(server), events_of(capsys)
@@ -47,7 +47,7 @@ async def provider_rejects(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     server = serve(lambda request: error_reply(401, message))
     config = make_config(server)
     print_logs()
-    session = await build_manager(tmp_path, config).create_session("plain")
+    session = await harness_from_config(tmp_path, config).create_session("plain")
     with pytest.raises(TurnFailedError) as caught:
         await session.send_turn("go")
     return Outcome(
@@ -62,7 +62,7 @@ async def provider_rejects(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
 async def plugin_raises(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     print_logs()
     agent = FailingAgent(instructions="x", model_name="small", error=RuntimeError(PLUGIN_SECRET))
-    session = await make_manager(agent).create_session("helper")
+    session = await make_harness(agent).create_session("helper")
     with pytest.raises(TurnFailedError) as caught:
         await session.send_turn("go")
     return Outcome(

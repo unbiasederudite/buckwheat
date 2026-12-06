@@ -1,4 +1,4 @@
-"""Tests of loading a configuration and building a SessionManager from it."""
+"""Tests of loading a configuration and building a Harness from it."""
 
 import os
 from datetime import datetime
@@ -7,8 +7,9 @@ from typing import Any
 
 import pytest
 
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.compaction.summarize import SummarizeCompaction
+from buckwheat.compactor import ConfiguredCompactor
 from buckwheat.config import Config, load_config
 from buckwheat.exceptions import ConfigError
 from buckwheat.memory.in_memory import InMemoryMemory
@@ -129,9 +130,9 @@ def test_a_model_entry_with_an_unknown_key_fails_at_load_naming_it(tmp_path: Pat
         load_config(write_config(tmp_path, {**VALID, "models": models}))
 
 
-async def test_session_manager_built_from_a_config_file_runs_a_turn(tmp_path: Path) -> None:
-    manager = build_session_manager(load_config(write_config(tmp_path, VALID)))
-    session = await manager.create_session("helper")
+async def test_harness_built_from_a_config_file_runs_a_turn(tmp_path: Path) -> None:
+    harness = build_harness(load_config(write_config(tmp_path, VALID)))
+    session = await harness.create_session("helper")
 
     turn = await session.send_turn("hi")
 
@@ -161,7 +162,7 @@ def test_an_agent_that_fails_its_startup_check_stops_the_build_naming_the_agent(
         match=r"Cannot set up agents\.helper "
         r"\(Caused by ConfigError: Cannot load",
     ):
-        build_session_manager(config)
+        build_harness(config)
 
 
 def test_a_dumped_config_keeps_the_fields_of_each_plugin(tmp_path: Path) -> None:
@@ -194,7 +195,7 @@ def test_a_memory_that_fails_its_startup_check_stops_the_build_naming_it(tmp_pat
         ConfigError,
         match=r"Cannot set up memory \(Caused by ConfigError: no disk",
     ):
-        build_session_manager(config)
+        build_harness(config)
 
 
 def test_binary_file_raises_config_error(tmp_path: Path) -> None:
@@ -236,8 +237,8 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
             }
         },
     }
-    manager = build_session_manager(load_config(write_config(tmp_path, config_data)))
-    session = await manager.create_session("helper")
+    harness = build_harness(load_config(write_config(tmp_path, config_data)))
+    session = await harness.create_session("helper")
 
     turn = await session.send_turn("hi")
 
@@ -253,14 +254,14 @@ def example_config() -> Config:
     return load_config(Path(__file__).parent.parent / "examples" / "quick_start" / "config.json")
 
 
-async def test_the_example_config_file_builds_a_working_session_manager(
+async def test_the_example_config_file_builds_a_working_harness(
     example_config: Config,
 ) -> None:
     config = example_config
-    manager = build_session_manager(config)
+    harness = build_harness(config)
 
     assert set(config.agents) == {"simple_agent"}
-    session = await manager.create_session("simple_agent")
+    session = await harness.create_session("simple_agent")
     assert await session.history() == []
 
 
@@ -269,8 +270,8 @@ async def test_the_example_agent_runs_a_turn_with_a_mocked_model(example_config:
         name: model.with_params({"mock_response": "from the example"})
         for name, model in example_config.models.items()
     }
-    manager = build_session_manager(example_config.model_copy(update={"models": mocked}))
-    session = await manager.create_session("simple_agent")
+    harness = build_harness(example_config.model_copy(update={"models": mocked}))
+    session = await harness.create_session("simple_agent")
 
     turn = await session.send_turn("hi")
 
@@ -282,7 +283,7 @@ async def test_the_example_agent_answers_a_turn_that_offers_no_tools(
     monkeypatch: pytest.MonkeyPatch, example_config: Config
 ) -> None:
     requests = fake_litellm(monkeypatch, litellm_reply("Hello."))
-    session = await build_session_manager(example_config).create_session("simple_agent")
+    session = await build_harness(example_config).create_session("simple_agent")
 
     turn = await session.send_turn("hi", offered_tool_names=[])
 
@@ -297,8 +298,8 @@ async def test_the_example_agent_runs_its_tool_with_a_mocked_model(
     fake_litellm(
         monkeypatch, litellm_reply(None, tool_calls=[call]), litellm_reply("It is 14:05 in Kyiv.")
     )
-    manager = build_session_manager(example_config)
-    session = await manager.create_session("simple_agent")
+    harness = build_harness(example_config)
+    session = await harness.create_session("simple_agent")
 
     turn = await session.send_turn("What time is it in Kyiv?")
 
@@ -367,7 +368,7 @@ def test_a_tool_that_fails_its_startup_check_stops_the_build_naming_the_tool(
         match=r"Cannot set up tools\.bad "
         r"\(Caused by ConfigError: Invalid 'path'",
     ):
-        build_session_manager(config)
+        build_harness(config)
 
 
 COMPACTION = {
@@ -429,24 +430,15 @@ def test_the_compaction_section_is_optional(tmp_path: Path) -> None:
 def test_compaction_is_checked_and_handed_to_the_sessions(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
 
-    manager = build_session_manager(config)
+    harness = build_harness(config)
 
-    assert manager._compaction is config.compaction
-
-
-def test_the_message_limit_is_none_when_not_set_and_handed_to_the_sessions(tmp_path: Path) -> None:
-    assert load_config(write_config(tmp_path, VALID)).max_user_message_chars is None
-    config = load_config(write_config(tmp_path, {**VALID, "max_user_message_chars": 300}))
-
-    manager = build_session_manager(config)
-
-    assert config.max_user_message_chars == 300
-    assert manager._max_user_message_chars == 300
+    assert isinstance(harness._compactor, ConfiguredCompactor)
+    assert harness._compactor._compaction is config.compaction
 
 
-def test_a_message_limit_below_one_is_rejected(tmp_path: Path) -> None:
+def test_the_removed_message_limit_is_rejected_as_an_unknown_setting(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="max_user_message_chars"):
-        load_config(write_config(tmp_path, {**VALID, "max_user_message_chars": 0}))
+        load_config(write_config(tmp_path, {**VALID, "max_user_message_chars": 300}))
 
 
 def test_a_tool_entry_may_set_its_timeout(tmp_path: Path) -> None:
@@ -477,4 +469,4 @@ def test_a_tool_result_limit_below_one_is_rejected(tmp_path: Path) -> None:
 
 
 def test_without_compaction_a_model_needs_no_context_window(tmp_path: Path) -> None:
-    build_session_manager(load_config(write_config(tmp_path, VALID)))
+    build_harness(load_config(write_config(tmp_path, VALID)))

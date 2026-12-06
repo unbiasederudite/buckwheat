@@ -9,7 +9,7 @@ import pytest
 from buckwheat.messages import ToolCallPart, ToolResultPart
 from buckwheat.session import Session
 from buckwheat.turn import Turn
-from e2e_support import SINGLE, TOOL_LOOP, TOOLS, build_manager, tool_agent
+from e2e_support import SINGLE, TOOL_LOOP, TOOLS, harness_from_config, tool_agent
 
 LIVE = [
     pytest.mark.live,
@@ -94,7 +94,6 @@ def example_config(**changes: Any) -> dict[str, Any]:
                 "entrypoint": TOOL_LOOP,
             }
         },
-        limits={"max_user_message_chars": 2000},
         model_fields={"litellm_params": {"timeout": 30, "num_retries": 1}},
     )
     del config["models"]["bad_key"]
@@ -104,8 +103,8 @@ def example_config(**changes: Any) -> dict[str, Any]:
 async def open_config_session(
     tmp_path: Path, data: dict[str, Any], agent_name: str = "assistant"
 ) -> Session:
-    """Write the config to a file, build the SessionManager from it and create a Session."""
-    return await build_manager(tmp_path, data).create_session(agent_name)
+    """Write the config to a file, build the Harness from it and create a Session."""
+    return await harness_from_config(tmp_path, data).create_session(agent_name)
 
 
 async def open_live_session(

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from e2e_support import build_manager, make_config, print_logs, tool_agent
+from e2e_support import harness_from_config, make_config, print_logs, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
@@ -113,7 +113,7 @@ async def run_scenario(
     config = make_config(provider, agents={"assistant": agent}, compaction=compaction)
     config["models"]["small"]["context_window"] = 60
     print_logs()
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    session = await harness_from_config(tmp_path, config).create_session("assistant")
 
     await session.send_turn(f"{USER} please use the tool")
     await session.send_turn("reveal the secret")
@@ -173,7 +173,7 @@ async def summarizer_fails(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     config = make_config(server, compaction=compaction)
     config["models"]["small"]["context_window"] = 60
     print_logs()
-    session = await build_manager(tmp_path, config).create_session("plain")
+    session = await harness_from_config(tmp_path, config).create_session("plain")
     await session.send_turn("one")
     await session.send_turn("two")
     capsys.readouterr()

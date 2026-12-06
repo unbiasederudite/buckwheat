@@ -143,9 +143,13 @@ class DictMemory(Memory):
         del self._agent_names[session_id], self._turns[session_id]
 
     @override
-    async def add_turn(self, session_id: str, turn: Turn) -> None:
+    async def add_turn(
+        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
+    ) -> None:
         self._check(session_id)
         self._turns[session_id].append(turn)
+        if context_tokens is not None:
+            self._context_tokens[session_id] = context_tokens
 
     @override
     async def list_turns(self, session_id: str) -> list[Turn]:
@@ -157,11 +161,6 @@ class DictMemory(Memory):
         self._check(session_id)
         self._turns[session_id] = list(turns)
         self._context_tokens.pop(session_id, None)
-
-    @override
-    async def set_context_tokens(self, session_id: str, context_tokens: int) -> None:
-        self._check(session_id)
-        self._context_tokens[session_id] = context_tokens
 
     @override
     async def get_context_tokens(self, session_id: str) -> int | None:

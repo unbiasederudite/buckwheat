@@ -7,10 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from buckwheat.bootstrap import build_session_manager
+from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
+from buckwheat.harness import Harness
 from buckwheat.logs import JsonFormatter
-from buckwheat.manager import SessionManager
 from buckwheat.session import Session
 from scripted_provider import ScriptedProvider
 
@@ -101,12 +101,12 @@ def make_config(
     return {**config, **(limits or {})}
 
 
-def build_manager(tmp_path: Path, config: dict[str, Any]) -> SessionManager:
-    """Write the config to a file and build the SessionManager from it, as an application would."""
+def harness_from_config(tmp_path: Path, config: dict[str, Any]) -> Harness:
+    """Write the config to a file and build the Harness from it, as an application would."""
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
     loaded = load_config(path)
-    return build_session_manager(loaded)
+    return build_harness(loaded)
 
 
 async def wait_until(condition: Callable[[], bool]) -> None:
@@ -128,7 +128,7 @@ async def open_session(
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
 ) -> Session:
-    """Create a Session of the named Agent in a manager built from a config for the provider."""
+    """Create a Session of the named Agent in a harness built from a config for the provider."""
     config = make_config(
         provider,
         params=params,
@@ -138,4 +138,4 @@ async def open_session(
         limits=limits,
         tool_fields=tool_fields,
     )
-    return await build_manager(tmp_path, config).create_session(agent_name)
+    return await harness_from_config(tmp_path, config).create_session(agent_name)
