@@ -12,8 +12,8 @@ from buckwheat.config import load_config
 from buckwheat.exceptions import ConfigError, TurnFailedError
 from buckwheat.turn import Turn
 from e2e_support import SINGLE
-from fakes import SUMMARY_INSTRUCTIONS
-from live_support import LIVE, example_config, open_config_session, tool_calls
+from fakes import SUMMARY_INSTRUCTIONS, by_model, start_session
+from live_support import LIVE, example_config, named_model, open_config_session, tool_calls
 
 pytestmark = LIVE
 
@@ -31,21 +31,22 @@ def tool_names_called(turn: Turn) -> list[str]:
 async def test_the_shipped_example_config_runs_a_real_tool_turn_and_remembers_it(
     tmp_path: Path,
 ) -> None:
-    session = await build_harness(load_config(EXAMPLE)).create_session("simple_agent")
+    config = load_config(EXAMPLE)
+    session = await start_session(build_harness(config), config.agents["simple_agent"])
 
-    first = await session.send_turn("Use the current_time tool for UTC. Reply with only the year.")
-    second = await session.send_turn("What did I just ask you for? Answer in five words.")
+    first = await session.run_turn("Use the current_time tool for UTC. Reply with only the year.")
+    second = await session.run_turn("What did I just ask you for? Answer in five words.")
 
     assert "current_time" in tool_names_called(first)
-    assert first.error_message is None
+    assert first.response_messages
     assert str(datetime.now(UTC).year) in first.response_messages[-1].text
-    assert first.usage.input_tokens > 0
-    assert first.cost.usd is not None
-    assert second.error_message is None
-    assert len(await session.history()) == 2 + len(first.response_messages) + len(
+    assert first.spend.input_tokens > 0
+    assert first.spend.cost_usd is not None
+    assert second.response_messages
+    assert len(await session.messages()) == 2 + len(first.response_messages) + len(
         second.response_messages
     )
-    assert (await session.usage()) == first.usage + second.usage
+    assert (await session.spend()) == first.spend + second.spend
 
 
 async def test_a_turn_can_pick_another_model_and_no_tools_and_spend_is_kept_per_model(
@@ -53,19 +54,17 @@ async def test_a_turn_can_pick_another_model_and_no_tools_and_spend_is_kept_per_
 ) -> None:
     session = await open_config_session(tmp_path, example_config())
 
-    on_small = await session.send_turn("Say hi.")
-    on_large = await session.send_turn(
+    on_small = await session.run_turn("Say hi.")
+    on_large = await session.run_turn(
         "Use the current_time tool if you can, otherwise say 'no tool'.",
-        requested_model_name="large",
-        offered_tool_names=[],
+        model=named_model("large"),
+        tools=[],
     )
 
-    assert list(on_small.spend) != list(on_large.spend)
-    assert "gpt-4o-mini" in next(iter(on_small.spend))
-    assert "gpt-4o" in next(iter(on_large.spend))
-    assert on_large.requested_model_id == "openai/gpt-4o"
+    assert list(by_model(on_small)) != list(by_model(on_large))
+    assert "gpt-4o-mini" in next(iter(by_model(on_small)))
+    assert "gpt-4o" in next(iter(by_model(on_large)))
     assert tool_names_called(on_large) == []
-    assert on_large.offered_tool_names == []
 
 
 async def test_the_example_compaction_block_summarizes_a_long_chat_and_keeps_the_start(
@@ -73,24 +72,24 @@ async def test_the_example_compaction_block_summarizes_a_long_chat_and_keeps_the
 ) -> None:
     example = json.loads(EXAMPLE.read_text())
     # The example's prompt is a one-line placeholder that a real model follows loosely.
-    compaction = {
-        **example["compaction"],
-        "model_name": "small",
+    compactor = {
+        **example["agents"]["simple_agent"]["compactor"],
+        "model": "small",
         "instructions": SUMMARY_INSTRUCTIONS,
         "keep_recent_turns": 1,
     }
-    data = example_config(compaction=compaction)
+    data = example_config(compactor=compactor)
     data["models"]["small"]["context_window"] = 80
     data["agents"]["assistant"]["entrypoint"] = SINGLE
     session = await open_config_session(tmp_path, data)
 
-    await session.send_turn("My name is Ada and my lucky number is 42. Reply with: ok.")
+    await session.run_turn("My name is Ada and my lucky number is 42. Reply with: ok.")
     for word in ("one", "two", "three", "four", "five"):
-        await session.send_turn(f"Reply with the single word: {word}.")
-    turn = await session.send_turn("What is my lucky number? Answer with the number only.")
+        await session.run_turn(f"Reply with the single word: {word}.")
+    turn = await session.run_turn("What is my lucky number? Answer with the number only.")
 
-    assert turn.error_message is None
-    history = await session.history()
+    assert turn.response_messages
+    history = (await session._stored_session.get_conversation()).context
     assert history[0].text.startswith("<conversation_summary>\n")
     assert len(history) < 14
     assert "42" in turn.response_messages[-1].text
@@ -103,9 +102,9 @@ async def test_a_blank_message_is_refused_before_any_call(tmp_path: Path) -> Non
     session = await open_config_session(tmp_path, example_config())
 
     with pytest.raises(Exception, match="Cannot send message: it is empty"):
-        await session.send_turn("  \n")
+        await session.run_turn("  \n")
 
-    assert (await session.usage()).input_tokens == 0
+    assert (await session.spend()).input_tokens == 0
 
 
 # --- bad runtime conditions with a good config ---
@@ -118,14 +117,12 @@ async def test_a_wrong_api_key_fails_the_turn_stores_nothing_and_does_not_leak_t
     session = await open_config_session(tmp_path, example_config())
 
     with pytest.raises(TurnFailedError, match="AuthenticationError") as caught:
-        await session.send_turn("Say hi.")
+        await session.run_turn("Say hi.")
 
     assert SECRET not in str(caught.value)
-    assert await session.history() == []
-    assert (await session.usage()).input_tokens == 0
-    [failed] = await session._memory.list_turns(session.session_id)
-    assert failed.error_message is not None
-    assert SECRET not in failed.error_message
+    assert await session.messages() == []
+    assert (await session.spend()).input_tokens == 0
+    assert (await session._stored_session.get_conversation()).turns == []
 
 
 async def test_a_model_that_does_not_exist_fails_the_turn_with_a_clear_error(
@@ -136,9 +133,9 @@ async def test_a_model_that_does_not_exist_fails_the_turn_with_a_clear_error(
     session = await open_config_session(tmp_path, data)
 
     with pytest.raises(TurnFailedError, match="NotFoundError"):
-        await session.send_turn("Say hi.")
+        await session.run_turn("Say hi.")
 
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
 async def test_an_unreachable_server_fails_fast_after_one_retry(tmp_path: Path) -> None:
@@ -151,9 +148,9 @@ async def test_an_unreachable_server_fails_fast_after_one_retry(tmp_path: Path) 
     session = await open_config_session(tmp_path, data)
 
     with pytest.raises(TurnFailedError, match="InternalServerError"):
-        await session.send_turn("Say hi.")
+        await session.run_turn("Say hi.")
 
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
 async def test_a_session_recovers_after_a_failed_turn(
@@ -162,26 +159,26 @@ async def test_a_session_recovers_after_a_failed_turn(
     session = await open_config_session(tmp_path, example_config())
     monkeypatch.setenv("OPENAI_API_KEY", SECRET)
     with pytest.raises(TurnFailedError):
-        await session.send_turn("Say hi.")
+        await session.run_turn("Say hi.")
     monkeypatch.undo()  # The real key is back; the test never holds it.
 
-    turn = await session.send_turn("Reply with the single word: pong.")
+    turn = await session.run_turn("Reply with the single word: pong.")
 
-    assert turn.error_message is None
-    assert len(await session.history()) == 2
+    assert turn.response_messages
+    assert len(await session.messages()) == 2
 
 
 async def test_a_summarizer_that_cannot_answer_fails_the_turn_with_a_labelled_error(
     tmp_path: Path,
 ) -> None:
-    compaction = {
+    compactor = {
         "type": "summarize",
-        "model_name": "broken",
+        "model": "broken",
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": 0.5,
         "keep_recent_turns": 1,
     }
-    data = example_config(compaction=compaction)
+    data = example_config(compactor=compactor)
     data["models"]["broken"] = {
         "litellm_model_id": "openai/gpt-does-not-exist",
         "litellm_params": {"timeout": 30, "num_retries": 0},
@@ -189,14 +186,14 @@ async def test_a_summarizer_that_cannot_answer_fails_the_turn_with_a_labelled_er
     data["models"]["small"]["context_window"] = 40
     data["agents"]["assistant"]["entrypoint"] = SINGLE
     session = await open_config_session(tmp_path, data)
-    await session.send_turn("Reply with the single word: one.")
-    await session.send_turn("Reply with the single word: two.")
-    before = await session.history()
+    await session.run_turn("Reply with the single word: one.")
+    await session.run_turn("Reply with the single word: two.")
+    before = await session.messages()
 
-    with pytest.raises(TurnFailedError, match=r"CompactionFailedError: Cannot compact history"):
-        await session.send_turn("Reply with the single word: three.")
+    with pytest.raises(TurnFailedError, match=r"CompactorFailedError: Cannot compact conversation"):
+        await session.run_turn("Reply with the single word: three.")
 
-    assert await session.history() == before
+    assert await session.messages() == before
 
 
 # --- bad configs: the file is refused at load or startup, naming the problem ---
@@ -225,11 +222,11 @@ def agent_with(**fields: Any) -> dict[str, Any]:
 
 
 BAD_CONFIGS = [
-    ("no memory", without("memory"), "memory"),
+    ("no session_store", without("session_store"), "session_store"),
     ("no models", without("models"), "models"),
     ("unknown key", bad(max_tokens=5), "max_tokens"),
-    ("agent unknown model", agent_with(model_name="nope"), "nope"),
-    ("agent unknown tool", agent_with(tool_names=["nope"]), "nope"),
+    ("agent unknown model", agent_with(model="nope"), "nope"),
+    ("agent unknown tool", agent_with(tools=["nope"]), "nope"),
     ("agent unknown type", agent_with(type="nope"), "nope"),
     ("agent bad entrypoint", agent_with(entrypoint="nothing_here:build"), "nothing_here"),
     ("call limit zero", agent_with(max_model_calls=0), "max_model_calls"),
@@ -245,7 +242,7 @@ BAD_CONFIGS = [
             tools={
                 "current_time": {
                     "type": "python",
-                    "path": "examples.quick_start.tools:current_time",
+                    "function": "examples.quick_start.tools:current_time",
                     "timeout": 0,
                 }
             }
@@ -255,16 +252,18 @@ BAD_CONFIGS = [
     (
         "tool bad path",
         bad(
-            tools={"current_time": {"type": "python", "path": "examples.quick_start.tools:nothing"}}
+            tools={
+                "current_time": {"type": "python", "function": "examples.quick_start.tools:nothing"}
+            }
         ),
         "nothing",
     ),
     (
         "compaction unknown model",
         bad(
-            compaction={
+            compactor={
                 "type": "summarize",
-                "model_name": "nope",
+                "model": "nope",
                 "instructions": "x",
                 "threshold": 0.5,
                 "keep_recent_turns": 1,
@@ -275,9 +274,9 @@ BAD_CONFIGS = [
     (
         "compaction threshold above one",
         bad(
-            compaction={
+            compactor={
                 "type": "summarize",
-                "model_name": "small",
+                "model": "small",
                 "instructions": "x",
                 "threshold": 1.5,
                 "keep_recent_turns": 1,
@@ -288,9 +287,9 @@ BAD_CONFIGS = [
     (
         "compaction without instructions",
         bad(
-            compaction={
+            compactor={
                 "type": "summarize",
-                "model_name": "small",
+                "model": "small",
                 "threshold": 0.5,
                 "keep_recent_turns": 1,
             }

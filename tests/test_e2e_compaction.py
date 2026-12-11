@@ -6,24 +6,23 @@ from pathlib import Path
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.session import Session
 from e2e_support import open_session
-from fakes import SUMMARY_INSTRUCTIONS
+from fakes import SUMMARY_INSTRUCTIONS, AgentSession
 from scripted_provider import ScriptedProvider, error_reply, text_reply
 
 Scripted = Callable[..., ScriptedProvider]
 WORDS = " ".join(["word"] * 15)
-COMPACTION = {
+COMPACTOR = {
     "type": "summarize",
-    "model_name": "small",
+    "model": "small",
     "instructions": SUMMARY_INSTRUCTIONS,
     "threshold": 0.8,
     "keep_recent_turns": 1,
 }
 
 
-async def open_compacting_session(tmp_path: Path, provider: ScriptedProvider) -> Session:
-    return await open_session(tmp_path, provider, "plain", compaction=COMPACTION, context_window=60)
+async def open_compacting_session(tmp_path: Path, provider: ScriptedProvider) -> AgentSession:
+    return await open_session(tmp_path, provider, "plain", compactor=COMPACTOR, context_window=60)
 
 
 async def test_the_third_turn_summarizes_the_first_through_a_separate_model_call(
@@ -37,10 +36,10 @@ async def test_the_third_turn_summarizes_the_first_through_a_separate_model_call
     )
     session = await open_compacting_session(tmp_path, provider)
 
-    await session.send_turn(f"first {WORDS}")
-    await session.send_turn(f"second {WORDS}")
-    before = await session.usage()
-    turn = await session.send_turn(f"third {WORDS}")
+    await session.run_turn(f"first {WORDS}")
+    await session.run_turn(f"second {WORDS}")
+    before = await session.spend()
+    turn = await session.run_turn(f"third {WORDS}")
 
     summarizer, agent = provider.requests[2:]
     assert [m["role"] for m in summarizer["messages"]] == ["system", "user"]
@@ -61,8 +60,8 @@ async def test_the_third_turn_summarizes_the_first_through_a_separate_model_call
         ("user", f"third {WORDS}"),
     ]
     assert turn.response_messages[0].text == "answer 3"
-    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (107, 13)
-    assert await session.usage() == before + turn.usage  # the summarized Turn's spend is kept
+    assert (turn.spend.input_tokens, turn.spend.output_tokens) == (107, 13)
+    assert await session.spend() == before + turn.spend  # the summarized Turn's spend is kept
 
 
 async def test_the_summarizer_gets_the_params_of_the_compaction_and_the_agent_does_not(
@@ -74,13 +73,13 @@ async def test_the_summarizer_gets_the_params_of_the_compaction_and_the_agent_do
         text_reply("They counted words."),
         text_reply("answer 3"),
     )
-    compaction = {**COMPACTION, "model_params": {"temperature": 0.25, "max_tokens": 77}}
+    compactor = {**COMPACTOR, "model_params": {"temperature": 0.25, "max_tokens": 77}}
     session = await open_session(
-        tmp_path, provider, "plain", compaction=compaction, context_window=60
+        tmp_path, provider, "plain", compactor=compactor, context_window=60
     )
 
     for text in ("first", "second", "third"):
-        await session.send_turn(f"{text} {WORDS}")
+        await session.run_turn(f"{text} {WORDS}")
 
     summarizer, agent = provider.requests[2:]
     assert (summarizer["temperature"], summarizer["max_tokens"]) == (0.25, 77)
@@ -102,7 +101,7 @@ async def test_a_later_compaction_summarizes_the_earlier_summary_with_the_turns_
     session = await open_compacting_session(tmp_path, provider)
 
     for i in range(1, 5):
-        await session.send_turn(f"turn {i} {WORDS}")
+        await session.run_turn(f"turn {i} {WORDS}")
 
     second_summarizer = provider.requests[4]["messages"][1]["content"]
     assert second_summarizer == (
@@ -110,18 +109,16 @@ async def test_a_later_compaction_summarizes_the_earlier_summary_with_the_turns_
         f"user: turn 2 {WORDS}\nassistant: answer 2\n</conversation>\n\n"
         "Write the summary of the conversation above."
     )
-    history = [m.text for m in await session.history()]
+    history = [m.text for m in await session.messages()]
     assert history == [
-        "<conversation_summary>\nSUMMARY TWO\n</conversation_summary>",
         f"turn 3 {WORDS}",
         "answer 3",
         f"turn 4 {WORDS}",
         "answer 4",
     ]
-    turns = await session._memory.list_turns(session.session_id)
-    [summary, *_] = turns
-    assert summary.response_messages == []  # the summary Turn comes first
-    assert len(turns) == 3
+    stored = await session._stored_session.get_conversation()
+    assert stored.compaction is not None
+    assert [turn.response_messages[0].text for turn in stored.turns] == ["answer 3", "answer 4"]
 
 
 async def test_a_failing_summary_fails_the_turn_leaves_the_history_alone_and_is_retried_later(
@@ -135,20 +132,24 @@ async def test_a_failing_summary_fails_the_turn_leaves_the_history_alone_and_is_
         text_reply("answer 3"),
     )
     session = await open_compacting_session(tmp_path, provider)
-    await session.send_turn(f"first {WORDS}")
-    await session.send_turn(f"second {WORDS}")
-    before = await session.history()
+    await session.run_turn(f"first {WORDS}")
+    await session.run_turn(f"second {WORDS}")
+    before = await session.messages()
 
     with pytest.raises(
         TurnFailedError,
-        match=r"^CompactionFailedError: Cannot compact history \(Caused by .*InternalServerError",
+        match=r"^CompactorFailedError: Cannot compact conversation "
+        r"\(Caused by .*InternalServerError",
     ):
-        await session.send_turn(f"third {WORDS}")
-    assert await session.history() == before
-    turn = await session.send_turn(f"third {WORDS}")
+        await session.run_turn(f"third {WORDS}")
+    assert await session.messages() == before
+    turn = await session.run_turn(f"third {WORDS}")
 
     assert turn.response_messages[0].text == "answer 3"
-    assert "A SUMMARY" in (await session.history())[0].text
+    compaction = (await session._stored_session.get_conversation()).compaction
+    assert compaction is not None
+    assert compaction.summary is not None
+    assert "A SUMMARY" in compaction.summary.text
 
 
 async def test_a_conversation_that_fits_is_never_summarized(
@@ -156,11 +157,11 @@ async def test_a_conversation_that_fits_is_never_summarized(
 ) -> None:
     provider = scripted(*[text_reply(f"answer {i}") for i in range(5)])
     session = await open_session(
-        tmp_path, provider, "plain", compaction=COMPACTION, context_window=1_000_000
+        tmp_path, provider, "plain", compactor=COMPACTOR, context_window=1_000_000
     )
 
     for i in range(5):
-        await session.send_turn(f"turn {i}")
+        await session.run_turn(f"turn {i}")
 
     assert len(provider.requests) == 5
-    assert len(await session.history()) == 10
+    assert len(await session.messages()) == 10

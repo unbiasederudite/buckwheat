@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 
 from buckwheat.logs import TextFormatter
-from e2e_support import harness_from_config, make_config, print_logs, tool_agent
+from e2e_support import (
+    make_config,
+    print_logs,
+    session_from_config,
+    tool_agent,
+)
 from log_support import (
     HEAD,
     OPTIONAL,
@@ -24,6 +29,7 @@ NUMBERS = {
     "duration_ms",
     "input_tokens",
     "output_tokens",
+    "reasoning_tokens",
     "turns_before",
     "turns_after",
 }
@@ -50,7 +56,8 @@ async def test_every_event_has_its_level_its_fields_and_their_types(
 
     seen = {kind(event) for event in events}
     assert seen <= set(SCHEMA)
-    assert set(SCHEMA) - seen == {"compaction_finished failed"}
+    unseen = {"compaction_finished failed", "turn_saved failed", "session_deleted"}
+    assert set(SCHEMA) - seen == unseen
     for event in events:
         levels, fields = SCHEMA[kind(event)]
         in_turn = event["event"] not in {"startup", "session_created"}
@@ -97,8 +104,8 @@ async def test_the_text_format_has_the_same_events_and_fields_as_the_json_format
         serve(respond), agents={"assistant": tool_agent(["repeat"])}
     )
     print_logs(formatter=TextFormatter())
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
-    await session.send_turn("please use the tool")
+    session = await session_from_config(tmp_path, config, "assistant")
+    await session.run_turn("please use the tool")
 
     lines = [line for line in capsys.readouterr().err.splitlines() if line[:2] == "20"]
     seen: dict[str, set[str]] = {}

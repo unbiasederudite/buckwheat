@@ -10,7 +10,7 @@ class ConfigError(AgentError):
 
 
 class NotAllowedError(AgentError):
-    """A request is not allowed: an unknown Agent, Model or Tool, or a bad message."""
+    """A request is not allowed: a blank message or a Tool listed twice."""
 
 
 class SessionNotFoundError(AgentError):
@@ -29,8 +29,8 @@ class ModelFailedError(AgentError):
     """A model call was refused, or its reply could not be used."""
 
 
-class CompactionFailedError(AgentError):
-    """A Compaction failed to decide or to replace the Turns."""
+class CompactorFailedError(AgentError):
+    """A Compactor failed to decide or to replace the Turns."""
 
 
 class ToolFailedError(AgentError):

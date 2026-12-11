@@ -2,34 +2,33 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, override
 
 import litellm
 import pytest
 from pydantic import ConfigDict, Field
 
 from buckwheat.agents.base import Agent
-from buckwheat.compaction.base import Compaction
-from buckwheat.cost import Cost
+from buckwheat.compactors.base import Compactor
+from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import ConfigError
 from buckwheat.harness import Harness
 from buckwheat.ledger import SpendLedger
-from buckwheat.memory.base import Memory
-from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
 from buckwheat.session import Session
-from buckwheat.spend import Spend
+from buckwheat.session_stores.base import SessionStore
+from buckwheat.session_stores.in_memory import InMemorySessionStore
+from buckwheat.spend import ModelCall, Spend
 from buckwheat.tools.base import Tool
 from buckwheat.turn import Turn
-from buckwheat.usage import Usage
 
-FAKE_USAGE = Usage(input_tokens=10, output_tokens=5)
-FAKE_COST = Cost(usd=0.25)
-UNKNOWN_COST = Cost(usd=None)
+FAKE_TOKENS = (10, 5)  # in and out
+FAKE_COST_USD = 0.25
+FAKE_SPEND = Spend(input_tokens=10, output_tokens=5, cost_usd=FAKE_COST_USD)
 SUMMARY_INSTRUCTIONS = (
     "You are compacting a conversation to save space. Write a summary that lets the "
     "conversation carry on as if nothing were lost. Keep every fact the user stated "
@@ -37,69 +36,91 @@ SUMMARY_INSTRUCTIONS = (
     "If the text starts with an earlier summary, keep everything in it. "
     "Leave out small talk and repeated acknowledgements. Write plain text."
 )
-SUMMARY_USAGE = Usage(input_tokens=1000, output_tokens=100)
-SUMMARY_COST = Cost(usd=0.5)
+SUMMARY_TOKENS = (1000, 100)  # in and out
+SUMMARY_COST_USD = 0.5
+SUMMARY_SPEND = Spend(input_tokens=1000, output_tokens=100, cost_usd=SUMMARY_COST_USD)
 
 
-def usages(spend: Mapping[str, Spend]) -> dict[str, Usage]:
+def tokens(spend: Spend) -> tuple[int, int]:
+    """Get the tokens in and out of a spend."""
+    return spend.input_tokens, spend.output_tokens
+
+
+def without_ids(messages: list[Message]) -> list[Message]:
+    """Blank the ids of the Messages, which are random, to compare what was said."""
+    return [message.model_copy(update={"id": ""}) for message in messages]
+
+
+def by_model(record: Turn | SpendLedger) -> dict[str, Spend]:
+    """Add up the model calls of a Turn or a ledger by the model that answered."""
+    totals: dict[str, Spend] = {}
+    for call in record.model_calls:
+        totals[call.model_id] = totals.get(call.model_id, Spend()) + call.spend
+    return totals
+
+
+def usages(spend: Mapping[str, Spend]) -> dict[str, tuple[int, int]]:
     """Get the tokens of each model in the spend."""
-    return {model_id: one.usage for model_id, one in spend.items()}
+    return {model_id: tokens(one) for model_id, one in spend.items()}
 
 
-def costs(spend: Mapping[str, Spend]) -> dict[str, Cost]:
+def costs(spend: Mapping[str, Spend]) -> dict[str, float | None]:
     """Get the cost of each model in the spend."""
-    return {model_id: one.cost for model_id, one in spend.items()}
+    return {model_id: one.cost_usd for model_id, one in spend.items()}
 
 
-def make_turn(text: str = "hi", cost: Cost | None = None) -> Turn:
+def make_turn(text: str = "hi", cost_usd: float | None = 0.0) -> Turn:
     """Make a completed Turn whose response echoes the text."""
     return Turn(
-        turn_id=f"turn {text}",
-        requested_model_id="test/small",
-        user_message=Message(role="user", parts=[TextPart(text=text)]),
-        response_messages=[Message(role="assistant", parts=[TextPart(text=f"re: {text}")])],
-        spend={
-            "test/small": Spend(
-                usage=Usage(input_tokens=1, output_tokens=2), cost=Cost() if cost is None else cost
+        id=f"turn {text}",
+        agent_name="helper",
+        user_message=Message(id=f"user {text}", role="user", parts=[TextPart(text=text)]),
+        response_messages=[
+            Message(id=f"reply {text}", role="assistant", parts=[TextPart(text=f"re: {text}")])
+        ],
+        model_calls=[
+            ModelCall(
+                message_id=f"reply {text}",
+                model_id="test/small",
+                spend=Spend(input_tokens=1, output_tokens=2, cost_usd=cost_usd),
             )
-        },
+        ],
     )
 
 
 def _reply(text: str, model: Model, spend_ledger: SpendLedger) -> list[Message]:
     """A reply that the requested Model answered, recorded in the spend ledger."""
-    spend_ledger.record(model.litellm_model_id, Spend(usage=FAKE_USAGE, cost=FAKE_COST))
-    message = Message(role="assistant", parts=[TextPart(text=text)])
+    spend_ledger.record(model.litellm_model_id, "reply", FAKE_SPEND)
+    message = Message(id="reply", role="assistant", parts=[TextPart(text=text)])
     return [message]
 
 
-class BrokenSetupMemory(InMemoryMemory):
-    """A Memory whose startup check always fails."""
+class BrokenSetupStore(InMemorySessionStore):
+    """A SessionStore whose startup check always fails."""
 
     def check_setup(self) -> None:
         msg = "no disk"
         raise ConfigError(msg)
 
 
-class SlowWriteMemory(InMemoryMemory):
-    """A Memory whose add_turn takes a moment, signalling when it starts."""
+class SlowWriteStore(InMemorySessionStore):
+    """A SessionStore whose add_turn takes a moment, signalling when it starts."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     writing: asyncio.Event = Field(default_factory=asyncio.Event)
 
-    async def add_turn(
-        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
-    ) -> None:
+    async def add_turn(self, session_id: str, turn: Turn) -> None:
         self.writing.set()
         await asyncio.sleep(0.05)
-        await super().add_turn(session_id, turn, context_tokens=context_tokens)
+        await super().add_turn(session_id, turn)
 
 
 class ReturningAgent(Agent):
-    """An Agent that returns whatever it was given, even what is no list of Messages."""
+    """An Agent that records the given spend, then returns whatever it was given."""
 
     response: Any
+    spent: dict[str, Spend] = Field(default_factory=dict)
 
     async def _run(
         self,
@@ -109,6 +130,8 @@ class ReturningAgent(Agent):
         *,
         spend_ledger: SpendLedger,
     ) -> list[Message]:
+        for model_id, spend in self.spent.items():
+            spend_ledger.record(model_id, "other", spend)
         return self.response  # type: ignore[no-any-return]
 
 
@@ -210,7 +233,7 @@ class AnsweredByAgent(Agent):
         spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.answered.items():
-            spend_ledger.record(model_id, spend)
+            spend_ledger.record(model_id, "other", spend)
         message = Message(role="assistant", parts=[TextPart(text="ok")])
         return [message]
 
@@ -232,7 +255,7 @@ class FailingAgent(Agent):
         spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.spent.items():
-            spend_ledger.record(model_id, spend)
+            spend_ledger.record(model_id, "other", spend)
         raise self.error
 
 
@@ -274,16 +297,17 @@ class BlockingAgent(Agent):
         spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.spent.items():
-            spend_ledger.record(model_id, spend)
+            spend_ledger.record(model_id, "other", spend)
         self.started.put_nowait(None)
         await self.release.wait()
         return _reply(f"echo: {history[-1].text}", model, spend_ledger)
 
 
-class FakeCompaction(Compaction):
-    """A Compaction that, from `after_turns` Turns on, keeps a summary and the last `keep` Turns.
+class FakeCompactor(Compactor):
+    """A Compactor that, from `after_turns` Turns on, keeps a summary and the last `keep` Turns.
 
-    It records its calls and one spend of its own, and may be told to fail.
+    Compaction count as one of the Turns. It records its calls and one spend of its own, and may
+    be told to fail.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -293,54 +317,57 @@ class FakeCompaction(Compaction):
     summary_text: str = "SUMMARY"
     error: BaseException | None = None
     trigger_error: Exception | None = None
-    calls: list[tuple[int | None, list[Turn], int | None]] = Field(default_factory=list)
+    calls: list[tuple[int | None, Conversation, int | None]] = Field(default_factory=list)
     compacted_with: list[Model] = Field(default_factory=list)
 
     def should_compact(
-        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
     ) -> bool:
-        self.calls.append((context_window, turns, context_tokens))
+        self.calls.append((context_window, conversation, context_size))
         if self.trigger_error is not None:
             raise self.trigger_error
-        return len(turns) >= self.after_turns
+        return len(conversation.turns) + (conversation.compaction is not None) >= self.after_turns
 
-    async def compact(
-        self,
-        turns: list[Turn],
-        *,
-        model: Model,
-        spend_ledger: SpendLedger,
-    ) -> list[Turn]:
+    async def _compact(
+        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+    ) -> Conversation:
         self.compacted_with.append(model)
-        spend_ledger.record("summarizer", Spend(usage=SUMMARY_USAGE, cost=SUMMARY_COST))
+        spend_ledger.record("summarizer", "summary", SUMMARY_SPEND)
         if self.error is not None:
             raise self.error
-        summary = make_turn(self.summary_text)
-        return [summary.model_copy(update={"response_messages": []}), *turns[-self.keep :]]
+        replaced = Conversation(
+            compaction=conversation.compaction, turns=conversation.turns[: -self.keep]
+        )
+        summary = Message(role="user", parts=[TextPart(text=self.summary_text)])
+        compaction = Compaction(summary=summary, spend=replaced.spend)
+        return Conversation(compaction=compaction, turns=conversation.turns[-self.keep :])
 
 
-class DropCompaction(Compaction):
-    """A Compaction that makes no model call and keeps only the last Turn."""
+class DropCompactor(Compactor):
+    """A Compactor that makes no model call and keeps only the last Turn."""
 
     def should_compact(
-        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
     ) -> bool:
-        return len(turns) > 1
+        return len(conversation.turns) > 1
 
-    async def compact(
-        self,
-        turns: list[Turn],
-        *,
-        model: Model,
-        spend_ledger: SpendLedger,
-    ) -> list[Turn]:
-        return turns[-1:]
+    async def _compact(
+        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+    ) -> Conversation:
+        return Conversation(turns=conversation.turns[-1:])
 
 
-HELPER = EchoAgent(instructions="Be brief.", model_name="small")
+class BrokenSetupCompactor(FakeCompactor):
+    """A Compactor whose startup check always fails."""
+
+    def check_setup(self) -> None:
+        msg = "no model"
+        raise ConfigError(msg)
+
+
 SMALL = Model(litellm_model_id="test/small")
 LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
-MODELS = {"small": SMALL, "large": LARGE}
+HELPER = EchoAgent(instructions="Be brief.", name="helper", model=SMALL)
 
 
 def cause_name(record: logging.LogRecord) -> str:
@@ -351,35 +378,57 @@ def cause_name(record: logging.LogRecord) -> str:
     return type(error if error.__cause__ is None else error.__cause__).__name__
 
 
-def make_harness(
+def make_harness(agent: Agent = HELPER, *, store: SessionStore | None = None) -> Harness:
+    """Make a Harness with one Agent."""
+    return Harness([agent], InMemorySessionStore() if store is None else store)
+
+
+class AgentSession(Session):
+    """A Session that runs its Turns with one Agent, so a test can write `run_turn(text)`."""
+
+    def __init__(self, agent: Agent, session: Session) -> None:
+        super().__init__(session._stored_session)
+        self._agent = agent
+
+    @override
+    async def run_turn(  # type: ignore[override]
+        self, prompt: str, model: Model | None = None, tools: Sequence[Tool] | None = None
+    ) -> Turn:
+        return await super().run_turn(self._agent, prompt, model, tools)
+
+
+async def start_session(harness: Harness, agent: Agent) -> AgentSession:
+    """Create a Session in the Harness that runs its Turns with the Agent."""
+    return AgentSession(agent, await harness.create_session())
+
+
+async def reopen_session(harness: Harness, session_id: str, agent: Agent) -> AgentSession:
+    """Get a Session from the Harness that runs its Turns with the Agent."""
+    return AgentSession(agent, await harness.get_session(session_id))
+
+
+async def make_session(
     agent: Agent = HELPER,
     *,
-    models: Mapping[str, Model] = MODELS,
-    tools: Mapping[str, Tool] | None = None,
-    memory: Memory | None = None,
-    compaction: Compaction | None = None,
-) -> Harness:
-    """Make a Harness with one Agent, named `helper`."""
-    return Harness(
-        {"helper": agent},
-        models,
-        {} if tools is None else tools,
-        InMemoryMemory() if memory is None else memory,
-        compaction,
-    )
+    store: SessionStore | None = None,
+    compactor: Compactor | None = None,
+) -> AgentSession:
+    """Create a Session of the Agent in a new Harness; the Agent echoes unless given another.
+
+    The Agent gets the compaction, if one is given.
+    """
+    agent = agent if compactor is None else agent.model_copy(update={"compactor": compactor})
+    return await start_session(make_harness(agent, store=store), agent)
 
 
-async def make_session() -> Session:
-    """Create a Session of the `helper` Agent in a Harness whose Agent echoes."""
-    return await make_harness().create_session("helper")
-
-
-def make_failing_harness(error: Exception, spent: dict[str, Spend] | None = None) -> Harness:
-    """Make a Harness whose Agent records any given spend and then fails with the error."""
+async def make_failing_session(
+    error: Exception, spent: dict[str, Spend] | None = None
+) -> AgentSession:
+    """Make a Session whose Agent records any given spend and then fails with the error."""
     agent = FailingAgent(
-        instructions="Be brief.", model_name="small", error=error, spent=spent or {}
+        name="helper", instructions="Be brief.", model=SMALL, error=error, spent=spent or {}
     )
-    return make_harness(agent)
+    return await make_session(agent)
 
 
 def litellm_tool_call(
@@ -442,4 +491,4 @@ def fake_litellm(
 
 def python_tool(name: str, **fields: object) -> Tool:
     """Make a `python` Tool that runs a function of `tool_samples`."""
-    return Tool.build_plugin({"type": "python", "path": f"tool_samples:{name}", **fields})
+    return Tool.registry.build({"type": "python", "function": f"tool_samples:{name}", **fields})

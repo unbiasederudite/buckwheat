@@ -3,104 +3,96 @@
 import pytest
 
 from buckwheat.exceptions import NotAllowedError, SessionBusyError
-from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.session import Session
+from buckwheat.session.stored_session import StoredSession
+from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.tools.python import PythonTool
-from buckwheat.turn_runner import TurnRunner
-from buckwheat.turn_saver import TurnSaver
-from fakes import MODELS, RecordingAgent
+from fakes import LARGE, SMALL, RecordingAgent
 
-TOOLS = {
-    "add": PythonTool(path="tool_samples:add"),
-    "add_async": PythonTool(path="tool_samples:add_async"),
-}
+ADD = PythonTool(function="tool_samples:add")
+ADD_ASYNC = PythonTool(function="tool_samples:add_async")
 
 
 async def open_session(
-    memory: InMemoryMemory | None = None,
+    store: InMemorySessionStore | None = None,
 ) -> tuple[Session, RecordingAgent]:
-    memory = memory or InMemoryMemory()
-    agent = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
-    runner = TurnRunner(agent, memory, TurnSaver(memory))
-    session_id = await memory.create_session("helper")
-    session = Session(
-        session_id,
-        "helper",
-        agent,
-        MODELS,
-        TOOLS,
-        memory,
-        runner,
-    )
-    return session, agent
+    store = store or InMemorySessionStore()
+    agent = RecordingAgent(name="helper", instructions="Be brief.", model=SMALL, tools=[ADD])
+    session_id = await store.create_session()
+    return Session(StoredSession(store, session_id)), agent
 
 
 async def test_the_turn_has_the_agents_defaults_if_nothing_is_chosen() -> None:
     session, agent = await open_session()
 
-    turn = await session.send_turn("hello")
+    await session.run_turn(agent, "hello")
 
     [call] = agent.calls
-    assert call.model.litellm_model_id == MODELS["small"].litellm_model_id
+    assert call.model == SMALL
     assert list(call.tools) == ["add"]
     assert call.history[-1].text == "hello"
-    assert turn.offered_tool_names == ["add"]
 
 
 async def test_the_turn_has_the_chosen_model_and_tools() -> None:
     session, agent = await open_session()
 
-    await session.send_turn("hello", "large", ["add_async", "add"])
+    await session.run_turn(agent, "hello", LARGE, [ADD_ASYNC, ADD])
 
     [call] = agent.calls
-    assert call.model.litellm_model_id == MODELS["large"].litellm_model_id
+    assert call.model == LARGE
     assert list(call.tools) == ["add_async", "add"]
 
 
 async def test_no_tools_are_offered_if_the_list_is_empty() -> None:
     session, agent = await open_session()
 
-    await session.send_turn("hello", offered_tool_names=[])
+    await session.run_turn(agent, "hello", tools=[])
 
     assert agent.calls[0].tools == {}
 
 
 async def test_every_turn_gets_its_own_id() -> None:
-    session, _ = await open_session()
+    session, agent = await open_session()
 
-    first = await session.send_turn("one")
-    second = await session.send_turn("two")
+    first = await session.run_turn(agent, "one")
+    second = await session.run_turn(agent, "two")
 
-    assert first.turn_id
-    assert first.turn_id != second.turn_id
+    assert first.id
+    assert first.id != second.id
 
 
 @pytest.mark.parametrize(
-    ("text", "model_name", "tool_names", "message"),
+    ("text", "tools", "message"),
     [
-        ("  ", None, None, "it is empty"),
-        ("hi", "huge", None, "Unknown model 'huge'"),
-        ("hi", None, ["sleep"], "Unknown tool 'sleep'"),
-        ("hi", None, ["add", "add_async", "add"], "Tool 'add' is listed twice"),
+        ("  ", None, "it is empty"),
+        ("hi", [ADD, ADD_ASYNC, ADD], "Tool 'add' is listed twice"),
     ],
 )
 async def test_a_bad_request_is_refused_and_nothing_runs_or_is_stored(
-    text: str, model_name: str | None, tool_names: list[str] | None, message: str
+    text: str, tools: list[PythonTool] | None, message: str
 ) -> None:
     session, agent = await open_session()
 
     with pytest.raises(NotAllowedError, match=message):
-        await session.send_turn(text, model_name, tool_names)
+        await session.run_turn(agent, text, tools=tools)
 
     assert agent.calls == []
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
 async def test_a_busy_session_refuses_the_turn_without_running_the_agent() -> None:
-    memory = InMemoryMemory()
-    session, agent = await open_session(memory=memory)
-    async with memory.turn_slot(session.session_id):
+    store = InMemorySessionStore()
+    session, agent = await open_session(store=store)
+    async with store.claim_session(session.id):
         with pytest.raises(SessionBusyError):
-            await session.send_turn("hello")
+            await session.run_turn(agent, "hello")
 
     assert agent.calls == []
+
+
+async def test_the_users_message_is_passed_as_the_prompt() -> None:
+    session, agent = await open_session()
+
+    turn = await session.run_turn(agent, prompt="hello")
+
+    assert turn.user_message.text == "hello"

@@ -6,11 +6,10 @@ from types import NoneType
 from typing import get_args
 
 import pytest
-from pydantic import AllowInfNan, Strict
+from pydantic import AllowInfNan, Strict, ValidationError
 from pydantic.fields import FieldInfo
 
 import buckwheat
-from buckwheat.cost import Cost
 from buckwheat.messages import Message, TextPart
 from buckwheat.strict import StrictModel
 from buckwheat.turn import Turn
@@ -57,16 +56,25 @@ def test_a_field_that_can_be_none_may_be_left_out(field: FieldInfo) -> None:
         assert not field.is_required()
 
 
-@pytest.mark.parametrize("amount", [float("inf"), float("nan")])
-def test_a_cost_is_a_finite_amount(amount: float) -> None:
-    with pytest.raises(ValueError, match="usd"):
-        Cost(usd=amount)
-
-
-def test_a_turn_needs_only_its_model_and_user_message() -> None:
+def test_a_turn_needs_only_its_agent_and_user_message() -> None:
     user_message = Message(role="user", parts=[TextPart(text="Hi")])
 
-    turn = Turn(requested_model_id="test/model", user_message=user_message)
+    turn = Turn(agent_name="helper", user_message=user_message)
 
-    assert (turn.turn_id, turn.offered_tool_names, turn.response_messages) == (None, [], [])
-    assert (turn.spend, turn.error_message) == ({}, None)
+    assert turn.id
+    assert turn.id != Turn(agent_name="helper", user_message=user_message).id
+    assert Turn(id="t1", agent_name="helper", user_message=user_message).id == "t1"
+    assert turn.response_messages == []
+    assert turn.model_calls == []
+
+
+def test_a_turn_without_an_agent_name_is_rejected() -> None:
+    fields = {
+        "id": "t1",
+        "agent_name": "helper",
+        "user_message": Message(role="user", parts=[TextPart(text="Hi")]),
+    }
+    del fields["agent_name"]
+
+    with pytest.raises(ValidationError, match="agent_name"):
+        Turn.model_validate(fields)

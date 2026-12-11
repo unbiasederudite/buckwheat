@@ -23,7 +23,7 @@ async def test_the_runnable_example_answers_a_follow_up_from_the_history_and_pri
     assert capsys.readouterr().out == (
         "It is 14:05 in Vienna.\n"
         "You asked for the time in Vienna.\n"
-        "input_tokens=21 output_tokens=9 usd=0.875\n"
+        "input_tokens=21 output_tokens=9 reasoning_tokens=0 cost_usd=0.875\n"
     )
     follow_up_texts = [message["content"] for message in requests[-1]["messages"]]
     assert "What time is it in Vienna?" in follow_up_texts
@@ -31,6 +31,6 @@ async def test_the_runnable_example_answers_a_follow_up_from_the_history_and_pri
 
 
 def test_the_example_tool_describes_its_parameter_to_the_model() -> None:
-    tool = PythonTool(path="examples.quick_start.tools:current_time")
+    tool = PythonTool(function="examples.quick_start.tools:current_time")
 
     assert "IANA timezone name" in tool.input_schema["properties"]["timezone"]["description"]

@@ -12,8 +12,7 @@ from buckwheat.agents.langgraph import LangGraphAgent
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
-from buckwheat.usage import Usage
-from fakes import make_harness
+from fakes import AgentSession, by_model, make_session, tokens
 
 OMITTED = object()
 USER = Message(role="user", parts=[TextPart(text="hi")])
@@ -96,7 +95,7 @@ async def answered_model_id(
         model.complete("Be brief.", [USER], spend_ledger=spend_ledger)
     else:
         await model.acomplete("Be brief.", [USER], spend_ledger=spend_ledger)
-    [answered_model_id] = spend_ledger.spend
+    [answered_model_id] = by_model(spend_ledger)
     return answered_model_id
 
 
@@ -155,56 +154,49 @@ async def test_a_provider_that_names_no_model_leaves_the_name_of_the_requested_o
     assert await answered_model_id(provider, method, requested_model_id, replied_model) == expected
 
 
-def real_litellm_harness(provider: FakeProvider, entrypoint: str) -> Any:
-    agent = LangGraphAgent(instructions="Be brief.", model_name="small", entrypoint=entrypoint)
+async def real_litellm_session(provider: FakeProvider, entrypoint: str) -> AgentSession:
     params = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params=params)
-    return make_harness(agent, models={"small": model})
+    agent = LangGraphAgent(
+        name="helper", instructions="Be brief.", model=model, entrypoint=entrypoint
+    )
+    return await make_session(agent)
 
 
-async def test_a_turn_records_the_requested_model_and_the_model_that_answered(
+async def test_a_turn_records_the_model_that_answered(
     provider: FakeProvider,
 ) -> None:
     provider.answers = ["gpt-4o-2024-08-06"]
-    session = await real_litellm_harness(provider, "sample_graphs:build_single").create_session(
-        "helper"
-    )
+    session = await real_litellm_session(provider, "sample_graphs:build_single")
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
-    assert turn.requested_model_id == "openai/gpt-4o"
-    assert list(turn.spend) == ["gpt-4o-2024-08-06"]
-    assert turn.usage == Usage(input_tokens=5, output_tokens=2)
-    assert turn.cost.usd == pytest.approx(5 * 2.5e-6 + 2 * 1e-5)
+    assert list(by_model(turn)) == ["gpt-4o-2024-08-06"]
+    assert tokens(turn.spend) == (5, 2)
+    assert turn.spend.cost_usd == pytest.approx(5 * 2.5e-6 + 2 * 1e-5)
 
 
 async def test_a_turn_whose_calls_are_answered_by_different_models_keeps_each_apart(
     provider: FakeProvider,
 ) -> None:
     provider.answers = ["gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"]
-    session = await real_litellm_harness(provider, "sample_graphs:build_two_steps").create_session(
-        "helper"
-    )
+    session = await real_litellm_session(provider, "sample_graphs:build_two_steps")
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
-    assert list(turn.spend) == ["gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"]
-    assert all(
-        spend.usage == Usage(input_tokens=5, output_tokens=2) for spend in turn.spend.values()
-    )
-    mini, big = (spend.cost.usd for spend in turn.spend.values())
+    assert list(by_model(turn)) == ["gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"]
+    assert all(tokens(spend) == (5, 2) for spend in by_model(turn).values())
+    mini, big = (spend.cost_usd for spend in by_model(turn).values())
     assert mini == pytest.approx(5 * 1.5e-7 + 2 * 6e-7)
     assert big == pytest.approx(5 * 2.5e-6 + 2 * 1e-5)
-    assert turn.cost.usd == pytest.approx((mini or 0) + (big or 0))
+    assert turn.spend.cost_usd == pytest.approx((mini or 0) + (big or 0))
 
 
 async def test_calls_answered_by_the_same_model_add_up_in_one_entry(provider: FakeProvider) -> None:
     provider.answers = ["gpt-4o-2024-08-06"]
-    session = await real_litellm_harness(provider, "sample_graphs:build_two_steps").create_session(
-        "helper"
-    )
+    session = await real_litellm_session(provider, "sample_graphs:build_two_steps")
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
-    assert list(turn.spend) == ["gpt-4o-2024-08-06"]
-    assert turn.usage == Usage(input_tokens=10, output_tokens=4)
+    assert list(by_model(turn)) == ["gpt-4o-2024-08-06"]
+    assert tokens(turn.spend) == (10, 4)

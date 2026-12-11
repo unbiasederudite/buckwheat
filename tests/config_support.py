@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 VALID: dict[str, Any] = {
-    "memory": {"type": "in_memory"},
+    "session_store": {"type": "in_memory"},
     "models": {
         "small": {"litellm_model_id": "test/small"},
         "large": {"litellm_model_id": "test/large", "litellm_params": {"temperature": 0.2}},
@@ -14,7 +14,7 @@ VALID: dict[str, Any] = {
         "helper": {
             "type": "fakes:EchoAgent",
             "instructions": "Be brief.",
-            "model_name": "small",
+            "model": "small",
         }
     },
 }

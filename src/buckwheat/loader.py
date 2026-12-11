@@ -48,3 +48,33 @@ def load_function(path: str, key: str) -> Callable[..., Any]:
         msg = f"Invalid {key!r}: {path!r} is not callable"
         raise ConfigError(msg)
     return function  # type: ignore[no-any-return]
+
+
+def resolve_function(function: str | Callable[..., Any], key: str) -> Callable[..., Any]:
+    """Resolve a function that is given directly or as `module:name` text.
+
+    Args:
+        function: The function, or its `module:name` path.
+        key: The configuration key of the function, named in errors.
+
+    Returns:
+        The function.
+
+    Raises:
+        ConfigError: If a path cannot be loaded or does not point at a callable.
+    """
+    return load_function(function, key) if isinstance(function, str) else function
+
+
+def name_function(function: str | Callable[..., Any]) -> str:
+    """Name a function in an error: its `module:name` path.
+
+    Args:
+        function: The function, or its `module:name` path.
+
+    Returns:
+        The path.
+    """
+    if isinstance(function, str):
+        return function
+    return f"{function.__module__}:{getattr(function, '__qualname__', repr(function))}"

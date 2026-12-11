@@ -1,6 +1,7 @@
 """Framework-neutral Messages and their parts."""
 
 from typing import Annotated, Any, Literal, Self
+from uuid import uuid4
 
 from pydantic import Field, model_validator
 
@@ -54,7 +55,10 @@ Part = Annotated[TextPart | ToolCallPart | ToolResultPart, Field(discriminator="
 
 
 class Message(StrictModel):
-    """A framework-neutral entry in a Session's history."""
+    """A framework-neutral entry in a Session's Conversation."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    """The id of the Message."""
 
     role: Literal["user", "assistant", "tool"]
     """The author of the Message."""

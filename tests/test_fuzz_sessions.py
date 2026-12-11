@@ -16,11 +16,12 @@ from pathlib import Path
 
 import pytest
 
+from buckwheat.bootstrap import build_harness
 from buckwheat.exceptions import TurnFailedError
 from buckwheat.messages import Message
-from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS
+from buckwheat.model import Model
+from e2e_support import TOOL_LOOP, build_from_file, load_from_file, make_config, tool_agent
+from fakes import SUMMARY_INSTRUCTIONS, AgentSession, start_session
 from fuzz_support import SmartProvider
 
 SEEDS = int(os.environ.get("FUZZ_SEEDS", "12"))
@@ -112,9 +113,9 @@ async def run_seed(
     try:
         agent = {**tool_agent(["repeat"], TOOL_LOOP), "max_model_calls": setup.max_model_calls}
         agent = {key: value for key, value in agent.items() if value is not None}
-        compaction = {
+        compactor = {
             "type": "summarize",
-            "model_name": "small",
+            "model": "small",
             "instructions": SUMMARY_INSTRUCTIONS,
             "threshold": setup.threshold,
             "keep_recent_turns": setup.keep_recent_turns,
@@ -127,15 +128,17 @@ async def run_seed(
         config = make_config(
             provider.scripted,
             agents={"assistant": agent},
-            compaction=compaction,
+            compactor=compactor,
             tool_fields=tool_fields,
         )
         config["models"]["small"]["context_window"] = setup.window_small
         config["models"]["large"]["context_window"] = setup.window_large
-        session = await harness_from_config(tmp_path, config).create_session("assistant")
+        loaded = load_from_file(tmp_path, config)
+        session = await start_session(build_harness(loaded), loaded.agents["assistant"])
         for step in range(STEPS):
             text, kind = make_step(rng, setup, step)
-            model = rng.choice(["small", "large"]) if setup.switch_models else "small"
+            model_name = rng.choice(["small", "large"]) if setup.switch_models else "small"
+            model = loaded.models[model_name]
             await run_step(session, provider, setup, text, kind, model, f"{run} step {step}")
         assert provider.problems == [], f"{run}: {provider.problems[:3]}"
         if make_setup is safe_setup:
@@ -146,24 +149,25 @@ async def run_seed(
 
 
 async def run_step(
-    session: Session,
+    session: AgentSession,
     provider: SmartProvider,
     setup: Setup,
     text: str,
     kind: str,
-    model: str,
+    model: Model,
     where: str,
 ) -> None:
-    memory = session._memory
-    session_id = session.session_id
-    history_before = await session.history()
-    context_before = await memory.get_context_tokens(session_id)
+    stored = session._stored_session
+    history_before = await session.messages()
+    context_before = (await stored.get_conversation()).context_size
     requests_before = len(provider.requests)
+    turns_before = (await stored.get_conversation()).turns
+    billed_before = len(provider.billed)
     summaries_before = provider.summary_requests
     turn = None
     failure = ""
     try:
-        turn = await session.send_turn(text, requested_model_name=model)
+        turn = await session.run_turn(text, model=model)
     except TurnFailedError as error:
         failure = str(error)
     sent = provider.requests[requests_before:]
@@ -203,20 +207,20 @@ async def run_step(
                     assert len(message["content"]) <= setup.max_result_chars + 80, where
 
     # 4. the Session's usage is exactly what the provider billed
-    usage = await session.usage()
+    usage = await session.spend()
     billed = provider.billed
     assert usage.input_tokens == sum(p for p, _ in billed), f"{where}: input tokens"
     assert usage.output_tokens == sum(c for _, c in billed), f"{where}: output tokens"
 
-    history = await session.history()
-    compacted = provider.summary_requests > summaries_before
+    history = await session.messages()
+    compaction = provider.summary_requests > summaries_before
     if turn is not None:
         # 5. a successful Turn is the end of the history, and its context size is the last call's
         own = [turn.user_message, *turn.response_messages]
         assert history[-len(own) :] == own, where
         assert turn.response_messages[-1].text, where
         prompt, completion = billed[-1]
-        assert await memory.get_context_tokens(session_id) == prompt + completion, where
+        assert (await stored.get_conversation()).context_size == prompt + completion, where
         assert not any(marker in text for marker in MARKER_FAILURES), f"{where}: {text[-20:]}"
     else:
         # 6. a failure says why, leaves the user's message out and the context size alone
@@ -224,17 +228,22 @@ async def run_step(
             *MARKER_FAILURES.values(),
             "ContextWindowExceededError",
             r"\d+ calls made in this Turn, the limit is \d+",
-            "CompactionFailedError: Cannot compact history (Caused by ",
+            "CompactorFailedError: Cannot compact conversation (Caused by ",
         ]
         assert any(re.search(pattern, failure) for pattern in accepted), f"{where}: {failure}"
         assert text not in [m.text for m in history if isinstance(m, Message)], where
-        if not compacted:
+        if not compaction:
             assert history == history_before, where
-            assert await memory.get_context_tokens(session_id) == context_before, where
-    # 7. the same Turn is stored whether it failed or not, and the Session still works
-    turns = await memory.list_turns(session_id)
-    assert turns, where
-    assert (turns[-1].error_message is None) == (turn is not None), where
+            assert (await stored.get_conversation()).context_size == context_before, where
+    # 7. a Turn is stored if it succeeded or if a model replied in it
+    turns = (await stored.get_conversation()).turns
+    if turn is not None:
+        assert turns[-1].id == turn.id, where
+    elif len(provider.billed) > billed_before:
+        assert turns[-1].is_failed, where
+        assert turns[-1].model_calls, where
+    else:
+        assert turns == turns_before, where
 
 
 @pytest.fixture(autouse=True)
@@ -278,9 +287,9 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
     )
     try:
         agent = {**tool_agent(["repeat"], TOOL_LOOP), "max_model_calls": 6}
-        compaction = {
+        compactor = {
             "type": "summarize",
-            "model_name": "small",
+            "model": "small",
             "instructions": SUMMARY_INSTRUCTIONS,
             "threshold": setup.threshold,
             "keep_recent_turns": 1,
@@ -288,22 +297,22 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
         config = make_config(
             provider.scripted,
             agents={"assistant": agent},
-            compaction=compaction,
+            compactor=compactor,
             tool_fields={"repeat": {"max_result_chars": 120}},
         )
         config["models"]["small"]["context_window"] = setup.window_small
         config["models"]["large"]["context_window"] = setup.window_large
-        harness = harness_from_config(tmp_path, config)
-        sessions = [await harness.create_session("assistant") for _ in range(5)]
+        harness, loaded = build_from_file(tmp_path, config)
+        sessions = [await start_session(harness, loaded.agents["assistant"]) for _ in range(5)]
 
-        async def converse(session: Session, number: int) -> None:
+        async def converse(session: AgentSession, number: int) -> None:
             for step in range(6):
                 suffix = f" <chain:2:{20 + number}>" if step % 2 else ""
-                await session.send_turn(f"session {number} step {step}{suffix}")
+                await session.run_turn(f"session {number} step {step}{suffix}")
 
         await asyncio.gather(*(converse(s, n) for n, s in enumerate(sessions)))
 
-        usages = [await session.usage() for session in sessions]
+        usages = [await session.spend() for session in sessions]
         assert sum(u.input_tokens for u in usages) == sum(p for p, _ in provider.billed)
         assert sum(u.output_tokens for u in usages) == sum(c for _, c in provider.billed)
         assert all(u.input_tokens > 0 for u in usages)
@@ -311,7 +320,7 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
         assert provider.overflows == []
         assert provider.summary_requests > 0  # the conversations were long enough to compact
         for number, session in enumerate(sessions):
-            mine = [m.text for m in await session.history()]
+            mine = [m.text for m in await session.messages()]
             assert not any(
                 f"session {other} " in text
                 for text in mine

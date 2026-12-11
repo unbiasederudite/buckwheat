@@ -1,70 +1,48 @@
 """The Harness."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Sequence
 
 from buckwheat.agents.base import Agent
-from buckwheat.compaction.base import Compaction
-from buckwheat.compactor import ConfiguredCompactor
-from buckwheat.exceptions import NotAllowedError
-from buckwheat.memory.base import Memory
-from buckwheat.model import Model
+from buckwheat.exceptions import ConfigError, SessionNotFoundError
+from buckwheat.names import find_repeated_name
+from buckwheat.plugin import Plugin, check_plugins
 from buckwheat.session import Session
-from buckwheat.tools.base import Tool
-from buckwheat.turn_runner import TurnRunner
-from buckwheat.turn_saver import TurnSaver
+from buckwheat.session.stored_session import StoredSession
+from buckwheat.session_stores.base import SessionStore
 
 logger = logging.getLogger(__name__)
 
 
 class Harness:
-    """The entry point that creates Sessions and gets existing ones."""
+    """The entry point that creates, gets and deletes Sessions."""
 
-    def __init__(
-        self,
-        agents: Mapping[str, Agent],
-        models: Mapping[str, Model],
-        tools: Mapping[str, Tool],
-        memory: Memory,
-        compaction: Compaction | None = None,
-    ) -> None:
-        """Create a Harness.
+    def __init__(self, agents: Sequence[Agent], store: SessionStore) -> None:
+        """Create a Harness, after checking the settings of its plugins.
 
         Args:
-            agents: The Agents, by name.
-            models: The Models, by name.
-            tools: The Tools, by name.
-            memory: Where Sessions are stored.
-            compaction: How Session histories are shortened; no compaction if omitted.
+            agents: The Agents. Their names must differ.
+            store: Where Sessions are stored.
+
+        Raises:
+            ConfigError: If two Agents have the same name, or a plugin fails its check.
         """
-        self._agents = agents
-        self._models = models
-        self._tools = tools
-        self._memory = memory
-        self._compactor = (
-            None if compaction is None else ConfiguredCompactor(compaction, models, memory)
-        )
-        self._turn_saver = TurnSaver(memory)
+        repeated_name = find_repeated_name(agents)
+        if repeated_name is not None:
+            msg = f"Agent {repeated_name!r} is listed twice"
+            raise ConfigError(msg)
+        check_plugins(_plugins_of(agents, store))
+        self._store = store
 
-    async def create_session(self, agent_name: str) -> Session:
+    async def create_session(self) -> Session:
         """Create an empty Session.
-
-        Args:
-            agent_name: The name of the Session's Agent.
 
         Returns:
             The new Session.
-
-        Raises:
-            NotAllowedError: If the Agent is unknown.
         """
-        if agent_name not in self._agents:
-            msg = f"Unknown agent {agent_name!r}"
-            raise NotAllowedError(msg)
-        agent = self._agents[agent_name]
-        session_id = await self._memory.create_session(agent_name)
-        logger.info("session_created", extra={"session_id": session_id, "agent_name": agent_name})
-        return self._session(session_id, agent_name, agent)
+        session_id = await self._store.create_session()
+        logger.info("session_created", extra={"session_id": session_id})
+        return Session(StoredSession(self._store, session_id))
 
     async def get_session(self, session_id: str) -> Session:
         """Get an existing Session.
@@ -77,22 +55,35 @@ class Harness:
 
         Raises:
             SessionNotFoundError: If the Session does not exist.
-            NotAllowedError: If the Session's Agent is no longer configured.
         """
-        agent_name = await self._memory.get_agent_name(session_id)
-        if agent_name not in self._agents:
-            msg = f"Unknown agent {agent_name!r}"
-            raise NotAllowedError(msg)
-        agent = self._agents[agent_name]
-        return self._session(session_id, agent_name, agent)
+        if not await self._store.has_session(session_id):
+            msg = f"Session {session_id!r} not found"
+            raise SessionNotFoundError(msg)
+        return Session(StoredSession(self._store, session_id))
 
-    def _session(self, session_id: str, agent_name: str, agent: Agent) -> Session:
-        return Session(
-            session_id,
-            agent_name,
-            agent,
-            self._models,
-            self._tools,
-            self._memory,
-            TurnRunner(agent, self._memory, self._turn_saver, self._compactor),
-        )
+    async def delete_session(self, session_id: str) -> None:
+        """Delete a Session and its Turns.
+
+        Args:
+            session_id: The id of the Session.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist.
+            SessionBusyError: If the Session is running a Turn.
+        """
+        async with self._store.claim_session(session_id):
+            await self._store.delete_session(session_id)
+        logger.info("session_deleted", extra={"session_id": session_id})
+
+
+def _plugins_of(agents: Sequence[Agent], store: SessionStore) -> dict[str, Plugin]:
+    tools = {
+        f"agents.{agent.name}.tools.{tool.name}": tool for agent in agents for tool in agent.tools
+    }
+    agent_plugins = {f"agents.{agent.name}": agent for agent in agents}
+    compactors = {
+        f"agents.{agent.name}.compactor": agent.compactor
+        for agent in agents
+        if agent.compactor is not None
+    }
+    return {"session_store": store, **tools, **agent_plugins, **compactors}

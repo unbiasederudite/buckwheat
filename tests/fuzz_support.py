@@ -41,9 +41,9 @@ def wire_problems(request: dict[str, Any]) -> list[str]:
     if roles[-1] not in ("user", "tool"):
         problems.append("the request ends with a message the model should not answer")
     problems.extend(
-        "two user messages in a row"
+        f"two {before} messages in a row"
         for before, after in pairwise(roles)
-        if before == after == "user"
+        if before == after and before in ("user", "assistant")
     )
     pending: list[str] = []
     for message in messages:

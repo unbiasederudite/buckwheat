@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
+from e2e_support import TOOL_LOOP, make_config, session_from_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS
 from fuzz_support import provider_for
 
@@ -29,9 +29,9 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
         agent: dict[str, Any] = tool_agent(["repeat"], TOOL_LOOP)
         if max_calls is not None:
             agent["max_model_calls"] = max_calls
-        compaction = {
+        compactor = {
             "type": "summarize",
-            "model_name": "small",
+            "model": "small",
             "instructions": SUMMARY_INSTRUCTIONS,
             "threshold": 0.2,
             "keep_recent_turns": 1,
@@ -40,13 +40,13 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
         config = make_config(
             provider.scripted,
             agents={"assistant": agent},
-            compaction=compaction,
+            compactor=compactor,
             tool_fields=fields,
         )
         config["models"]["small"]["context_window"] = window
-        session = await harness_from_config(tmp_path, config).create_session("assistant")
+        session = await session_from_config(tmp_path, config, "assistant")
         for n in range(3):
-            await session.send_turn(f"tell me something about the number {n} please")
+            await session.run_turn(f"tell me something about the number {n} please")
         summaries_before = provider.summary_requests
         agent_calls_before = len(provider.requests) - summaries_before
         calls_needed = rounds + 1
@@ -54,7 +54,7 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
         text = f"go on with the tools <chain:{rounds}:{RESULT_CHARS // 2}>"
         failure = ""
         try:
-            await session.send_turn(text)
+            await session.run_turn(text)
         except TurnFailedError as error:
             failure = str(error)
 
@@ -72,7 +72,7 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
             assert agent_calls == calls_needed
         # what a strict provider would refuse never happens, and the billing is exact
         assert provider.problems == []
-        usage = await session.usage()
+        usage = await session.spend()
         assert usage.input_tokens == sum(p for p, _ in provider.billed)
         assert usage.output_tokens == sum(c for _, c in provider.billed)
         # a tool result is cut when it is over the cap, with the marker, and not otherwise
@@ -82,7 +82,7 @@ async def test_the_call_limit_the_result_cap_and_a_summary_do_not_disturb_each_o
         assert all((MARKER in c) == (cap is not None and cap < RESULT_CHARS) for c in sent)
         assert all(len(c) <= (cap or RESULT_CHARS) + 60 for c in sent)
         # a failed Turn's message is not in the history
-        history_text = [m.text for m in await session.history()]
+        history_text = [m.text for m in await session.messages()]
         assert (text in history_text) == (not too_many)
     finally:
         provider.close()

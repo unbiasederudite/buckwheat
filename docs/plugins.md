@@ -1,12 +1,12 @@
 # Plugins
 
-To add your own Agent, Tool, Memory or Compaction, subclass the base class of the same name. Import it from `buckwheat` only; other modules can change. To use a plain Python function as a Tool, use the [`python` Tool](configuration.md#tools) instead.
+To add your own Agent, Tool, SessionStore or Compactor, subclass the base class of the same name. Import it from `buckwheat` only; other modules can change. To use a plain Python function as a Tool, use the [`python` Tool](configuration.md#tools) instead.
 
 [`examples/custom_plugins/plugins.py`](../examples/custom_plugins/plugins.py) has a working example of each. The [API reference](https://unbiasederudite.github.io/buckwheat/) lists every method and its arguments.
 
 ## Using a plugin
 
-In the configuration, set `"type"` to the class's path, such as `"my_package.tools:SearchTool"`. To use a short name instead, decorate the class with its base class's `register_plugin`, such as `@Tool.register_plugin("search")`, and import its module before loading the configuration.
+In the configuration, set `"type"` to the class's path, such as `"my_package.tools:SearchTool"`. To use a short name instead, decorate the class with the `register` of its base class's `registry`, such as `@Tool.registry.register("search")`, and import its module before loading the configuration.
 
 ## Every plugin
 
@@ -18,36 +18,42 @@ In the configuration, set `"type"` to the class's path, such as `"my_package.too
 
 Implement `_run`. Example: `ToolLoopAgent`.
 
-- Call the `model` you receive: it already includes the Agent's `model_params`.
-- Pass `spend_ledger` to `model.acomplete`, so that the call's tokens and cost are recorded and `max_model_calls` applies. Record any other model call with `spend_ledger.record`. Such a call is never refused, but it counts toward `max_model_calls`.
+- An Agent has a `name`, a default `model` and default `tools`; they are objects, not names.
+- Use the `model` and `tools` you receive, not `self.model` and `self.tools`: those are only the defaults, and the `model` you receive already includes the Agent's `model_params`.
+- Make every model call through the `model`, and pass `spend_ledger` to `model.acomplete`: that records the call's tokens and cost and applies `max_model_calls`. Calls made another way are not supported.
 - Run the tool calls yourself. Return a failed call, or a call to a Tool that wasn't offered, as a tool result with `is_error=True`: an error you don't catch fails the Turn.
-- Return only the new Messages, and keep nothing between runs: the Memory is the only source of the history ([why](adr/0001-neutral-history-stateless-adapters.md)).
+- Return at least one Message: a Turn without any counts as failed, so returning none is an error.
+- Return only what was said, not the verdict of a check, router or grader: it would be read as part of the answer.
+- Keep the `id` of each reply you return, also if you convert it: it links the reply to its model call, which `context_size` needs.
+- Return only the new Messages, and keep nothing between runs: the SessionStore is the only source of the conversation ([why](adr/0001-neutral-history-stateless-adapters.md)).
 
 ## Tool
 
 Implement `description`, `input_schema` and `_call`. Example: `ShoutTool`.
 
+- A Tool has a `name`, which a model calls it by. In the configuration it is the key of the entry.
 - Validate the arguments in `_call`: a model can send anything.
 - Raise `ToolFailedError` when the call fails. The model sees its message, so put no secrets in it.
 - Don't override `call`: it applies the Tool's limits.
-- Don't name an argument `config`, `run_manager`, `runtime` or `self`: LangGraph Agents may not pass them, and nothing checks this.
+- Don't name an argument `config`, `run_manager`, `runtime` or `self`: a LangGraph Agent refuses a Tool that has one.
 
-## Memory
+## SessionStore
 
-Implement every method. Example: `DictMemory`.
+Implement every method. Example: `DictSessionStore`.
 
 - Raise `SessionNotFoundError` for a Session that doesn't exist.
-- Store the Turn and the `context_tokens` given to `add_turn` in one step: both or neither. Keep the stored size if `context_tokens` is `None`.
-- Return `None` from `get_context_tokens` when no size is stored.
-- Replace the Turns and clear the context size in one step in `replace_turns`.
-- Raise `SessionBusyError` from `turn_slot` if the Session is already claimed, and always release the claim. If several processes share the storage, make the claim work across them.
+- Store a Session's `Conversation` whole: its `compaction` and its Turns, each with its `model_calls`. `add_turn` leaves the `compaction` as it is, and `set_conversation` replaces both.
+- Raise `SessionBusyError` from `claim_session` if the Session is already claimed, and always release the claim, also of a Session that was deleted while claimed. If several processes share the storage, make the claim work across them.
 - Finish each write before returning, even when the Turn is cancelled: the next Turn can start right after, and a cancelled Turn is written while it's being cancelled.
 
-## Compaction
+## Compactor
 
-Implement `should_compact` and `compact`. Example: `KeepLastTurn`.
+Implement `should_compact` and `_compact`. Example: `KeepLastTurn`.
 
-- Decide in `should_compact`, which runs before each Turn: `compact` runs only if it returns `True`.
-- Read `context_tokens` as the size of the context after the last completed Turn that called a model. It's `None` before the first such Turn, and after a compaction until the next such Turn.
-- Call the `model` that `compact` receives: the Model named by `model_name`, or the Turn's Model if that isn't set, with the Compaction's `model_params` already included. To require a Model, declare `model_name: str` in your class.
-- Return the Turns that replace **all** of the Session's Turns. Together they must carry the spend of the Turns they replace, or the Session's usage and cost shrink.
+- Decide in `should_compact`, which runs before each Turn: `_compact` runs only if it returns `True`.
+- Read `context_size`, also `conversation.context_size`, as the tokens of the newest completed Turn that has a model's reply ([how it is counted](usage.md#compaction)). It's `None` until a kept Turn has one. After a compaction it's the size from before, until the next such Turn.
+- Call the `model` that `_compact` receives: the Compactor's own `model`, or the Turn's Model if that isn't set, with the Compactor's `model_params` already included.
+- Return the `Conversation` that replaces the Session's. Put what stands in for removed Turns in its `compaction`, a `Compaction`: an optional `summary` message for the model, and the `spend` of what you removed.
+- Read the past from `conversation.context`, which starts with the summary of an earlier compaction. `conversation.messages` leaves it out, so a summary built from it loses what was compacted before.
+- Don't make Turns: a Turn is only what a user sent and an Agent answered.
+- The new Conversation's `spend` must include the old one's, or the Session's total spend shrinks.

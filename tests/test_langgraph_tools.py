@@ -5,24 +5,35 @@ from types import SimpleNamespace
 import pytest
 
 from buckwheat.agents.langgraph import LangGraphAgent
-from buckwheat.exceptions import AgentFailedError
+from buckwheat.exceptions import AgentFailedError, ConfigError
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import Model
+from buckwheat.spend import Spend
 from buckwheat.tools.base import Tool
-from buckwheat.usage import Usage
-from fakes import fake_litellm, litellm_reply, litellm_tool_call, usages
+from fakes import (
+    SMALL,
+    by_model,
+    fake_litellm,
+    litellm_reply,
+    litellm_tool_call,
+    tokens,
+    usages,
+    without_ids,
+)
 
 MODEL = Model(litellm_model_id="openai/gpt-4o")
 USER = Message(role="user", parts=[TextPart(text="add 2 and 3")])
 
 
 def make_agent(entrypoint: str = "sample_graphs:build_with_tools") -> LangGraphAgent:
-    return LangGraphAgent(instructions="Be brief.", model_name="small", entrypoint=entrypoint)
+    return LangGraphAgent(
+        instructions="Be brief.", name="helper", model=SMALL, entrypoint=entrypoint
+    )
 
 
 def tools() -> dict[str, Tool]:
-    return {"add": Tool.build_plugin({"type": "python", "path": "tool_samples:add"})}
+    return {"add": Tool.registry.build({"type": "python", "function": "tool_samples:add"})}
 
 
 def asks_for_add(arguments: str = '{"a": 2, "b": 3}') -> SimpleNamespace:
@@ -37,15 +48,19 @@ async def test_the_graph_runs_the_tool_the_model_asks_for_and_the_response_holds
 
     response_messages = await make_agent().run(MODEL, [USER], tools(), spend_ledger=spend_ledger)
 
-    assert response_messages == [
-        Message(
-            role="assistant",
-            parts=[ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 2, "b": 3})],
-        ),
-        Message(role="tool", parts=[ToolResultPart(tool_call_id="c1", text="5")]),
-        Message(role="assistant", parts=[TextPart(text="The sum is 5.")]),
-    ]
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=14, output_tokens=6)}
+    assert without_ids(response_messages) == without_ids(
+        [
+            Message(
+                role="assistant",
+                parts=[
+                    ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 2, "b": 3})
+                ],
+            ),
+            Message(role="tool", parts=[ToolResultPart(tool_call_id="c1", text="5")]),
+            Message(role="assistant", parts=[TextPart(text="The sum is 5.")]),
+        ]
+    )
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (14, 6)}
 
 
 async def test_the_model_is_offered_the_tools_and_sees_the_result_on_the_next_call(
@@ -88,7 +103,9 @@ async def test_a_script_that_takes_only_the_chat_model_still_runs_with_tools_con
         MODEL, [USER], tools(), spend_ledger=spend_ledger
     )
 
-    assert response_messages == [Message(role="assistant", parts=[TextPart(text="hello")])]
+    assert without_ids(response_messages) == without_ids(
+        [Message(role="assistant", parts=[TextPart(text="hello")])]
+    )
 
 
 async def test_a_script_binding_a_tool_that_is_not_configured_fails_the_run(
@@ -158,7 +175,7 @@ async def test_an_empty_reply_fails_the_run_but_keeps_its_spend(
             MODEL, [USER], tools(), spend_ledger=spend_ledger
         )
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 async def test_tools_reach_a_parameter_named_tools_wherever_it_stands(
@@ -194,5 +211,30 @@ async def test_a_failure_after_a_tool_ran_still_keeps_the_tokens_it_spent(
     with pytest.raises(AgentFailedError, match="Cannot read reply: no text"):
         await make_agent().run(MODEL, [USER], tools(), spend_ledger=spend_ledger)
 
-    spent = Usage(input_tokens=14, output_tokens=6)
-    assert spend_ledger.spend["gpt-4o"].usage == spent
+    spent = Spend(input_tokens=14, output_tokens=6)
+    assert tokens(by_model(spend_ledger)["gpt-4o"]) == tokens(spent)
+
+
+RESERVED_NAMES = ["config", "run_manager", "runtime", "self"]
+
+
+def reserved_tool(name: str) -> Tool:
+    return Tool.registry.build({"type": "python", "function": f"tool_samples:takes_{name}"})
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_check_setup_rejects_a_tool_with_a_parameter_the_framework_keeps(name: str) -> None:
+    agent = make_agent().model_copy(update={"tools": [reserved_tool(name)]})
+    message = f"Invalid 'tools': parameter '{name}' of tool 'takes_{name}' has a reserved name"
+
+    with pytest.raises(ConfigError, match=message):
+        agent.check_setup()
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+async def test_a_run_refuses_a_tool_with_a_parameter_the_framework_keeps(name: str) -> None:
+    tool = reserved_tool(name)
+    message = f"Cannot run agent: parameter '{name}' of tool 'takes_{name}' has a reserved name"
+
+    with pytest.raises(AgentFailedError, match=message):
+        await make_agent().run(MODEL, [USER], {tool.name: tool}, spend_ledger=SpendLedger())

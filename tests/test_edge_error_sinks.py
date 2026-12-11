@@ -6,18 +6,23 @@ from typing import Any
 
 import pytest
 
-from buckwheat.compaction.summarize import SummarizeCompaction
+from buckwheat.compactors.summarize import SummarizeCompactor
 from buckwheat.exceptions import TurnFailedError
 from buckwheat.model import Model
 from buckwheat.plugin import Plugin
-from e2e_support import harness_from_config, make_config, print_logs, tool_agent
-from fakes import FailingAgent, make_harness
+from e2e_support import (
+    make_config,
+    print_logs,
+    session_from_config,
+    tool_agent,
+)
+from fakes import SMALL, FailingAgent, make_session
 from log_support import (
     TOOL_SECRET,
     Outcome,
     events_of,
     model_input,
-    stored_error,
+    stored_turns,
     summarizer_fails,
 )
 from scripted_provider import Reply, error_reply, text_reply, tool_reply
@@ -35,10 +40,10 @@ async def tool_raises(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     server = serve(respond)
     config = make_config(server, agents={"assistant": tool_agent(["leaks_secret"])})
     print_logs()
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
-    await session.send_turn("go")
+    session = await session_from_config(tmp_path, config, "assistant")
+    await session.run_turn("go")
     return Outcome(
-        TOOL_SECRET, "", await stored_error(session), model_input(server), events_of(capsys)
+        TOOL_SECRET, "", await stored_turns(session), model_input(server), events_of(capsys)
     )
 
 
@@ -47,13 +52,13 @@ async def provider_rejects(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     server = serve(lambda request: error_reply(401, message))
     config = make_config(server)
     print_logs()
-    session = await harness_from_config(tmp_path, config).create_session("plain")
+    session = await session_from_config(tmp_path, config, "plain")
     with pytest.raises(TurnFailedError) as caught:
-        await session.send_turn("go")
+        await session.run_turn("go")
     return Outcome(
         PROVIDER_SECRET,
         str(caught.value),
-        await stored_error(session),
+        await stored_turns(session),
         model_input(server),
         events_of(capsys),
     )
@@ -61,12 +66,14 @@ async def provider_rejects(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
 
 async def plugin_raises(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
     print_logs()
-    agent = FailingAgent(instructions="x", model_name="small", error=RuntimeError(PLUGIN_SECRET))
-    session = await make_harness(agent).create_session("helper")
+    agent = FailingAgent(
+        instructions="x", name="helper", model=SMALL, error=RuntimeError(PLUGIN_SECRET)
+    )
+    session = await make_session(agent)
     with pytest.raises(TurnFailedError) as caught:
-        await session.send_turn("go")
+        await session.run_turn("go")
     return Outcome(
-        PLUGIN_SECRET, str(caught.value), await stored_error(session), "", events_of(capsys)
+        PLUGIN_SECRET, str(caught.value), await stored_turns(session), "", events_of(capsys)
     )
 
 
@@ -112,19 +119,20 @@ def test_the_params_of_a_model_are_not_part_of_its_repr() -> None:
     [
         FailingAgent(
             instructions="x",
-            model_name="small",
+            name="helper",
+            model=SMALL,
             model_params={"api_key": "sk-REPR-SECRET"},
             error=RuntimeError(),
         ),
-        SummarizeCompaction(
-            model_name="small",
+        SummarizeCompactor(
+            model=SMALL,
             model_params={"api_key": "sk-REPR-SECRET"},
             instructions="x",
             threshold=0.8,
             keep_recent_turns=1,
         ),
     ],
-    ids=["agent", "compaction"],
+    ids=["agent", "compactor"],
 )
 def test_the_model_params_of_a_plugin_are_not_part_of_its_repr(plugin: Plugin) -> None:
     assert "sk-REPR-SECRET" not in repr(plugin)

@@ -9,12 +9,28 @@ from pathlib import Path
 
 import pytest
 
-from buckwheat.exceptions import NotAllowedError, SessionBusyError, TurnFailedError
+from buckwheat.exceptions import SessionBusyError, TurnFailedError
 from buckwheat.messages import ToolResultPart
-from e2e_support import harness_from_config, make_config, open_session, tool_agent, wait_until
+from buckwheat.model import Model
+from e2e_support import (
+    build_from_file,
+    make_config,
+    open_session,
+    session_from_config,
+    tool_agent,
+    wait_until,
+)
+from fakes import by_model, reopen_session, start_session
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
+
+
+def large_model(provider: ScriptedProvider) -> Model:
+    params = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
+    return Model(litellm_model_id="openai/gpt-4o", litellm_params=params)
+
+
 EXAMPLE_CONFIG = json.loads(Path("examples/quick_start/config.json").read_text())
 
 
@@ -36,20 +52,16 @@ async def test_a_provider_error_fails_the_turn_and_leaves_the_session_usable(
     session = await open_session(tmp_path, provider, "plain")
 
     with pytest.raises(TurnFailedError, match=error_type):
-        await session.send_turn("first")
-    recovered = await session.send_turn("second")
+        await session.run_turn("first")
+    recovered = await session.run_turn("second")
 
     assert recovered.response_messages[0].text == "recovered"
-    [failed, ok] = await session._memory.list_turns(session.session_id)
-    assert failed.error_message is not None
-    assert error_type in failed.error_message
-    assert (failed.response_messages, failed.spend) == ([], {})
-    assert ok.error_message is None
+    [ok] = (await session._stored_session.get_conversation()).turns  # no model replied to "first"
     assert [m["content"] for m in provider.requests[1]["messages"]] == [
         "Answer briefly.",
         "second",
     ]
-    assert await session.history() == [ok.user_message, *ok.response_messages]
+    assert await session.messages() == [ok.user_message, *ok.response_messages]
 
 
 async def test_a_slow_provider_fails_the_turn_with_a_timeout_and_the_session_goes_on(
@@ -59,8 +71,8 @@ async def test_a_slow_provider_fails_the_turn_with_a_timeout_and_the_session_goe
     session = await open_session(tmp_path, provider, "plain", params={"timeout": 0.4})
 
     with pytest.raises(TurnFailedError, match="Timeout"):
-        await session.send_turn("slow")
-    turn = await session.send_turn("fast")
+        await session.run_turn("slow")
+    turn = await session.run_turn("fast")
 
     assert turn.response_messages[0].text == "on time"
 
@@ -71,11 +83,11 @@ async def test_litellm_retries_a_failing_call_by_itself_and_only_the_good_attemp
     provider = scripted(error_reply(500), text_reply("ok", prompt_tokens=11, completion_tokens=2))
     session = await open_session(tmp_path, provider, "plain", params={"num_retries": 2})
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert len(provider.requests) == 2
-    [spend] = turn.spend.values()
-    assert (spend.usage.input_tokens, spend.usage.output_tokens) == (11, 2)
+    [spend] = by_model(turn).values()
+    assert (spend.input_tokens, spend.output_tokens) == (11, 2)
 
 
 @pytest.mark.parametrize(
@@ -118,15 +130,15 @@ async def test_an_unusable_reply_fails_the_turn_keeps_the_history_clean_and_keep
     session = await open_session(tmp_path, provider)
 
     with pytest.raises(TurnFailedError, match=problem):
-        await session.send_turn("first")
-    await session.send_turn("second")
+        await session.run_turn("first")
+    await session.run_turn("second")
 
-    [failed, _ok] = await session._memory.list_turns(session.session_id)
+    [failed, _ok] = (await session._stored_session.get_conversation()).turns
     assert failed.response_messages == []
     if problem != "IndexError":
-        [spend] = failed.spend.values()
-        assert spend.usage.input_tokens == 7
-        assert spend.cost.usd is not None
+        [spend] = by_model(failed).values()
+        assert spend.input_tokens == 7
+        assert spend.cost_usd is not None
     assert [m["role"] for m in provider.requests[1]["messages"]] == ["system", "user"]
 
 
@@ -141,14 +153,14 @@ async def test_a_call_that_fails_after_a_tool_ran_still_counts_the_call_that_suc
     session = await open_session(tmp_path, provider)
 
     with pytest.raises(TurnFailedError, match="InternalServerError"):
-        await session.send_turn("add")
-    await session.send_turn("again")
+        await session.run_turn("add")
+    await session.run_turn("again")
 
-    [failed, _ok] = await session._memory.list_turns(session.session_id)
-    [spend] = failed.spend.values()
-    assert (spend.usage.input_tokens, spend.usage.output_tokens) == (40, 9)
+    [failed, _ok] = (await session._stored_session.get_conversation()).turns
+    [spend] = by_model(failed).values()
+    assert (spend.input_tokens, spend.output_tokens) == (40, 9)
     assert failed.response_messages == []
-    assert (await session.usage()).input_tokens == 40 + 7
+    assert (await session.spend()).input_tokens == 40 + 7
     assert [m["role"] for m in provider.requests[2]["messages"]] == ["system", "user"]
 
 
@@ -162,29 +174,17 @@ async def test_a_failed_turn_is_counted_in_the_session_totals_but_not_in_its_his
     )
     session = await open_session(tmp_path, provider, "plain")
 
-    await session.send_turn("a")
+    await session.run_turn("a")
     with pytest.raises(TurnFailedError):
-        await session.send_turn("b")
-    await session.send_turn("c")
+        await session.run_turn("b")
+    await session.run_turn("c")
 
-    usage = await session.usage()
+    usage = await session.spend()
     assert (usage.input_tokens, usage.output_tokens) == (60, 6)
-    cost = await session.cost()
-    assert cost.usd is not None
-    assert cost.usd > 0
-    assert [m.text for m in await session.history()] == ["a", "one", "c", "three"]
-
-
-async def test_a_turn_with_an_unknown_model_is_refused_before_any_request(
-    tmp_path: Path, scripted: Scripted
-) -> None:
-    provider = scripted(text_reply("never sent"))
-    session = await open_session(tmp_path, provider)
-
-    with pytest.raises(NotAllowedError, match="Unknown model 'huge'"):
-        await session.send_turn("hi", requested_model_name="huge")
-
-    assert provider.requests == []
+    cost = (await session.spend()).cost_usd
+    assert cost is not None
+    assert cost > 0
+    assert [m.text for m in await session.messages()] == ["a", "one", "c", "three"]
 
 
 async def test_a_second_turn_on_a_busy_session_is_refused_while_the_first_finishes(
@@ -193,15 +193,15 @@ async def test_a_second_turn_on_a_busy_session_is_refused_while_the_first_finish
     provider = scripted(text_reply("first answer", delay=0.4))
     session = await open_session(tmp_path, provider, "plain")
 
-    first = asyncio.create_task(session.send_turn("first"))
+    first = asyncio.create_task(session.run_turn("first"))
     await wait_until(lambda: len(provider.requests) == 1)  # its reply is still on the way
     with pytest.raises(SessionBusyError):
-        await session.send_turn("second")
+        await session.run_turn("second")
     turn = await first
 
     assert turn.response_messages[0].text == "first answer"
     assert len(provider.requests) == 1
-    assert len(await session._memory.list_turns(session.session_id)) == 1
+    assert len((await session._stored_session.get_conversation()).turns) == 1
 
 
 async def test_two_sessions_run_turns_at_the_same_time_with_their_own_histories_and_spend(
@@ -211,39 +211,35 @@ async def test_two_sessions_run_turns_at_the_same_time_with_their_own_histories_
         text_reply("answer", delay=0.2, prompt_tokens=10, completion_tokens=1),
         text_reply("answer", delay=0.2, prompt_tokens=20, completion_tokens=2),
     )
-    harness = harness_from_config(tmp_path, make_config(provider))
-    first = await harness.create_session("plain")
-    second = await harness.create_session("plain")
+    harness, loaded = build_from_file(tmp_path, make_config(provider))
+    first = await start_session(harness, loaded.agents["plain"])
+    second = await start_session(harness, loaded.agents["plain"])
 
-    turns = await asyncio.gather(first.send_turn("from first"), second.send_turn("from second"))
+    turns = await asyncio.gather(first.run_turn("from first"), second.run_turn("from second"))
 
-    assert sorted(t.usage.input_tokens for t in turns) == [10, 20]
-    assert (await first.usage()).input_tokens + (await second.usage()).input_tokens == 30
-    assert [m.text for m in await first.history()] == ["from first", "answer"]
-    assert [m.text for m in await second.history()] == ["from second", "answer"]
+    assert sorted(t.spend.input_tokens for t in turns) == [10, 20]
+    assert (await first.spend()).input_tokens + (await second.spend()).input_tokens == 30
+    assert [m.text for m in await first.messages()] == ["from first", "answer"]
+    assert [m.text for m in await second.messages()] == ["from second", "answer"]
 
 
-async def test_a_cancelled_turn_is_stored_as_failed_and_frees_the_session(
+async def test_a_turn_cancelled_before_any_reply_is_not_stored_and_frees_the_session(
     tmp_path: Path, scripted: Scripted
 ) -> None:
     provider = scripted(text_reply("never read", delay=0.6), text_reply("after"))
     session = await open_session(tmp_path, provider, "plain")
 
-    task = asyncio.create_task(session.send_turn("cancel me"))
+    task = asyncio.create_task(session.run_turn("cancel me"))
     await wait_until(lambda: len(provider.requests) == 1)  # its reply is still on the way
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    turn = await session.send_turn("next")
+    turn = await session.run_turn("next")
 
     assert turn.response_messages[0].text == "after"
-    [cancelled, done] = await session._memory.list_turns(session.session_id)
-    assert (cancelled.error_message, cancelled.spend) == (
-        "CancelledError",
-        {},
-    )  # in flight: not billed
-    assert done.error_message is None
-    assert [m.text for m in await session.history()] == ["next", "after"]
+    [done] = (await session._stored_session.get_conversation()).turns
+    assert done.id == turn.id
+    assert [m.text for m in await session.messages()] == ["next", "after"]
 
 
 async def test_a_cancelled_turn_keeps_the_tokens_of_the_calls_that_finished(
@@ -255,17 +251,17 @@ async def test_a_cancelled_turn_keeps_the_tokens_of_the_calls_that_finished(
         text_reply("never read", delay=0.6),
     )
     session = await open_session(tmp_path, provider, agents={"assistant": tool_agent(["add"])})
-    task = asyncio.create_task(session.send_turn("Add 2 and 3"))
+    task = asyncio.create_task(session.run_turn("Add 2 and 3"))
     await wait_until(lambda: len(provider.requests) == 2)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    [stored] = await session._memory.list_turns(session.session_id)
-    assert stored.error_message == "CancelledError"
-    assert (stored.usage.input_tokens, stored.usage.output_tokens) == (11, 4)
-    assert await session.history() == []
+    [stored] = (await session._stored_session.get_conversation()).turns
+    assert stored.response_messages == []
+    assert (stored.spend.input_tokens, stored.spend.output_tokens) == (11, 4)
+    assert await session.messages() == []
 
 
 async def test_parallel_nodes_that_call_the_model_from_threads_are_all_counted(
@@ -279,16 +275,16 @@ async def test_parallel_nodes_that_call_the_model_from_threads_are_all_counted(
         "parallel": {
             "type": "langgraph",
             "instructions": "Answer briefly.",
-            "model_name": "small",
+            "model": "small",
             "entrypoint": "sample_graphs:build_parallel_sync",
         }
     }
     session = await open_session(tmp_path, provider, "parallel", agents=agents)
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert len(provider.requests) == 2
-    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (30, 3)
+    assert (turn.spend.input_tokens, turn.spend.output_tokens) == (30, 3)
     assert turn.response_messages[0].text in {"left", "right"}
 
 
@@ -301,37 +297,31 @@ async def test_a_turn_can_use_another_configured_model_and_records_the_one_that_
     )
     session = await open_session(tmp_path, provider, "plain")
 
-    small = await session.send_turn("one")
-    large = await session.send_turn("two", requested_model_name="large")
+    small = await session.run_turn("one")
+    large = await session.run_turn("two", model=large_model(provider))
 
     assert [r["model"] for r in provider.requests] == ["gpt-4o-mini", "gpt-4o"]
-    assert (small.requested_model_id, list(small.spend)) == (
-        "openai/gpt-4o-mini",
-        ["gpt-4o-mini-2024-07-18"],
-    )
-    assert (large.requested_model_id, list(large.spend)) == (
-        "openai/gpt-4o",
-        ["gpt-4o-2024-08-06"],
-    )
-    assert large.cost.usd is not None
-    assert small.cost.usd is not None
-    assert large.cost.usd > small.cost.usd
+    assert list(by_model(small)) == ["gpt-4o-mini-2024-07-18"]
+    assert list(by_model(large)) == ["gpt-4o-2024-08-06"]
+    assert large.spend.cost_usd is not None
+    assert small.spend.cost_usd is not None
+    assert large.spend.cost_usd > small.spend.cost_usd
 
 
 async def test_each_session_keeps_the_agent_it_was_created_with(
     tmp_path: Path, scripted: Scripted
 ) -> None:
     provider = scripted(text_reply("plain answer"), text_reply("tool answer"))
-    harness = harness_from_config(tmp_path, make_config(provider))
-    plain = await harness.create_session("plain")
-    assistant = await harness.create_session("assistant")
+    harness, loaded = build_from_file(tmp_path, make_config(provider))
+    plain = await start_session(harness, loaded.agents["plain"])
+    assistant = await start_session(harness, loaded.agents["assistant"])
 
-    await plain.send_turn("hi")
-    await assistant.send_turn("hi")
+    await plain.run_turn("hi")
+    await assistant.run_turn("hi")
 
     assert "tools" not in provider.requests[0]
     assert "tools" in provider.requests[1]
-    assert (await harness.get_session(plain.session_id)).session_id == plain.session_id
+    assert (await reopen_session(harness, plain.id, loaded.agents["plain"])).id == plain.id
 
 
 async def test_the_shipped_example_config_runs_its_tool_agent_end_to_end(
@@ -344,9 +334,9 @@ async def test_the_shipped_example_config_runs_its_tool_agent_end_to_end(
     config = copy.deepcopy(EXAMPLE_CONFIG)
     for model in config["models"].values():
         model["litellm_params"] = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
-    session = await harness_from_config(tmp_path, config).create_session("simple_agent")
+    session = await session_from_config(tmp_path, config, "simple_agent")
 
-    turn = await session.send_turn("What time is it in Kyiv?")
+    turn = await session.run_turn("What time is it in Kyiv?")
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
@@ -366,11 +356,11 @@ async def test_a_tool_that_always_fails_does_not_stop_the_model_from_answering_n
     )
     session = await open_session(tmp_path, provider, agents={"assistant": tool_agent(["fails"])})
 
-    first = await session.send_turn("Run it")
-    second = await session.send_turn("Are you ok?")
+    first = await session.run_turn("Run it")
+    second = await session.run_turn("Are you ok?")
 
     result = first.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
     assert result.is_error
     assert second.response_messages[0].text == "Still here."
-    assert second.error_message is None
+    assert second.response_messages

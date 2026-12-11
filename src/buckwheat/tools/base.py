@@ -12,15 +12,18 @@ from pydantic import Field
 from buckwheat.exceptions import ToolFailedError
 from buckwheat.logs import current_turn_fields, milliseconds_since
 from buckwheat.plugin import Plugin
+from buckwheat.registry import PluginRegistry
 
 logger = logging.getLogger(__name__)
 
 
-class Tool(Plugin):
+class Tool(Plugin, package_name="buckwheat.tools"):
     """A capability that a model can call."""
 
-    _plugins: ClassVar[dict[str, type[Plugin]]] = {}
-    _package_name: ClassVar[str] = "buckwheat.tools"
+    registry: ClassVar[PluginRegistry["Tool"]]
+
+    name: str = Field(min_length=1)
+    """The name a model calls the Tool by."""
 
     timeout: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
     """The most seconds one call may take; no limit if not set."""
@@ -39,11 +42,10 @@ class Tool(Plugin):
         """The JSON schema of the arguments."""
 
     @final
-    async def call(self, tool_name: str, arguments: Mapping[str, Any]) -> str:
+    async def call(self, arguments: Mapping[str, Any]) -> str:
         """Call the Tool, applying its limits.
 
         Args:
-            tool_name: The name of the Tool.
             arguments: The arguments, by name.
 
         Returns:
@@ -70,7 +72,7 @@ class Tool(Plugin):
                 extra={
                     **current_turn_fields(),
                     "status": "cancelled",
-                    "tool_name": tool_name,
+                    "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
                 },
             )
@@ -81,7 +83,7 @@ class Tool(Plugin):
                 extra={
                     **current_turn_fields(),
                     "status": "failed",
-                    "tool_name": tool_name,
+                    "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
                 },
                 exc_info=error,
@@ -92,7 +94,7 @@ class Tool(Plugin):
             extra={
                 **current_turn_fields(),
                 "status": "completed",
-                "tool_name": tool_name,
+                "tool_name": self.name,
                 "duration_ms": milliseconds_since(started),
             },
         )
@@ -117,7 +119,7 @@ class Tool(Plugin):
 
 
 def cap_text(text: str, limit: int) -> str:
-    """Cut a long text and mark the cut.
+    """Cap a text that is too long and mark the cut.
 
     Args:
         text: The text.

@@ -22,7 +22,7 @@ async def test_a_finished_or_unknown_finish_reason_is_accepted(
     provider = scripted(text_reply("fine", finish=finish))  # type: ignore[arg-type]
     session = await open_session(tmp_path, provider, "plain")
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert turn.response_messages[0].text == "fine"
 
@@ -41,18 +41,18 @@ async def test_an_unfinished_reply_fails_keeps_its_spend_and_leaves_the_session_
     session = await open_session(tmp_path, provider, "plain")
 
     with pytest.raises(TurnFailedError, match=f"Cannot read reply: {problem}"):
-        await session.send_turn("first")
-    assert await session.history() == []
-    assert await session._memory.get_context_tokens(session.session_id) is None
-    second = await session.send_turn("second")
+        await session.run_turn("first")
+    assert await session.messages() == []
+    assert (await session._stored_session.get_conversation()).context_size is None
+    second = await session.run_turn("second")
 
-    [failed, ok] = await session._memory.list_turns(session.session_id)
+    [failed, ok] = (await session._stored_session.get_conversation()).turns
     assert failed.response_messages == []
-    assert (failed.usage.input_tokens, failed.usage.output_tokens) == (11, 5)
+    assert (failed.spend.input_tokens, failed.spend.output_tokens) == (11, 5)
     assert second.response_messages[0].text == "fine"
-    assert ok.error_message is None
-    assert await session.usage() == failed.usage + ok.usage
-    assert await session._memory.get_context_tokens(session.session_id) == 26
+    assert ok.response_messages
+    assert await session.spend() == failed.spend + ok.spend
+    assert (await session._stored_session.get_conversation()).context_size == 26
     assert [m["role"] for m in provider.requests[1]["messages"]] == ["system", "user"]
 
 
@@ -62,7 +62,7 @@ async def test_a_tool_call_in_a_reply_that_says_stop_still_runs(
     provider = scripted(tool_reply(ADD_2_3, finish="stop"), text_reply("The sum is 5."))
     session = await open_session(tmp_path, provider, agents={"assistant": tool_agent(["add"])})
 
-    turn = await session.send_turn("Add 2 and 3")
+    turn = await session.run_turn("Add 2 and 3")
 
     assert [m.role for m in turn.response_messages] == ["assistant", "tool", "assistant"]
 
@@ -74,7 +74,7 @@ async def test_a_complete_tool_call_in_a_cut_off_reply_does_not_run(
     session = await open_session(tmp_path, provider, agents={"assistant": tool_agent(["add"])})
 
     with pytest.raises(TurnFailedError, match="cut off by the token limit"):
-        await session.send_turn("Add 2 and 3")
+        await session.run_turn("Add 2 and 3")
 
     assert len(provider.requests) == 1
 
@@ -86,13 +86,13 @@ async def test_a_slow_provider_fails_the_turn_without_spend_and_the_next_turn_wo
     session = await open_session(tmp_path, provider, "plain", params={"timeout": 0.3})
 
     with pytest.raises(TurnFailedError, match="Timeout"):
-        await session.send_turn("slow")
-    turn = await session.send_turn("fast")
+        await session.run_turn("slow")
+    turn = await session.run_turn("fast")
 
-    [failed, _] = await session._memory.list_turns(session.session_id)
-    assert failed.spend == {}
+    [stored] = (await session._stored_session.get_conversation()).turns  # the slow one is not kept
+    assert stored.id == turn.id
     assert turn.response_messages[0].text == "on time"
-    assert await session.usage() == turn.usage
+    assert await session.spend() == turn.spend
 
 
 async def test_a_retry_after_a_timeout_counts_only_the_reply_that_arrived(
@@ -106,10 +106,10 @@ async def test_a_retry_after_a_timeout_counts_only_the_reply_that_arrived(
         tmp_path, provider, "plain", params={"timeout": 0.3, "num_retries": 1}
     )
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert len(provider.requests) == 2
-    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (8, 2)
+    assert (turn.spend.input_tokens, turn.spend.output_tokens) == (8, 2)
 
 
 async def test_retries_by_the_provider_layer_do_not_use_up_the_agents_model_calls(
@@ -120,7 +120,7 @@ async def test_retries_by_the_provider_layer_do_not_use_up_the_agents_model_call
         "plain": {
             "type": "langgraph",
             "instructions": "Answer briefly.",
-            "model_name": "small",
+            "model": "small",
             "entrypoint": "sample_graphs:build_single",
             "max_model_calls": 1,
         }
@@ -129,7 +129,7 @@ async def test_retries_by_the_provider_layer_do_not_use_up_the_agents_model_call
         tmp_path, provider, "plain", agents=agents, params={"num_retries": 1}
     )
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert len(provider.requests) == 2
     assert turn.response_messages[0].text == "fine"
@@ -143,7 +143,7 @@ async def test_retries_that_run_out_fail_the_turn_after_a_bounded_number_of_atte
     session = await open_session(tmp_path, provider, "plain", params={"num_retries": retries})
 
     with pytest.raises(TurnFailedError, match="InternalServerError"):
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
     # LiteLLM's own retries and the OpenAI client's stack: up to 2 * retries + 1 requests are sent
     assert retries + 1 <= len(provider.requests) <= 2 * retries + 1
@@ -161,11 +161,11 @@ async def test_the_call_limit_allows_exactly_that_many_calls_in_a_loop(
     with pytest.raises(
         TurnFailedError, match=rf"{limit} calls made in this Turn, the limit is {limit}"
     ):
-        await session.send_turn("Loop")
+        await session.run_turn("Loop")
 
-    [failed] = await session._memory.list_turns(session.session_id)
+    [failed] = (await session._stored_session.get_conversation()).turns
     assert len(provider.requests) == limit
-    assert failed.usage.input_tokens == 10 * limit  # every call that was made is still paid for
+    assert failed.spend.input_tokens == 10 * limit  # every call that was made is still paid for
     assert failed.response_messages == []
-    assert await session.history() == []
+    assert await session.messages() == []
     assert rounds_that_fit == limit - 1

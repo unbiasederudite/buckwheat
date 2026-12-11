@@ -1,27 +1,24 @@
-"""The `summarize` Compaction plugin."""
+"""The `summarize` Compactor plugin."""
 
 from typing import override
 
 from pydantic import Field
 from pydantic_core import to_json
 
-from buckwheat.compaction.base import Compaction
+from buckwheat.compactors.base import Compactor
+from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import ConfigError
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import Model
-from buckwheat.spend import Spend
-from buckwheat.turn import Turn, completed_messages
+from buckwheat.turn import Turn
 
 _ASK_FOR_SUMMARY = "Write the summary of the conversation above."
 
 
-@Compaction.register_plugin("summarize")
-class SummarizeCompaction(Compaction):
-    """A Compaction that replaces the oldest Turns with a summary."""
-
-    model_name: str
-    """The name of the Model that writes the summary."""
+@Compactor.registry.register("summarize")
+class SummarizeCompactor(Compactor):
+    """A Compactor that replaces the oldest Turns with a summary."""
 
     instructions: str
     """What the Model is told to do when it writes the summary."""
@@ -34,54 +31,31 @@ class SummarizeCompaction(Compaction):
 
     @override
     def should_compact(
-        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
     ) -> bool:
         if context_window is None:
             msg = "Missing 'context_window': unknown for the Turn's Model"
             raise ConfigError(msg)
-        if context_tokens is None or context_tokens < self.threshold * context_window:
+        if context_size is None or context_size < self.threshold * context_window:
             return False
-        return len(_completed_indexes(turns)) > self.keep_recent_turns
+        return len(_completed_indexes(conversation.turns)) > self.keep_recent_turns
 
     @override
-    async def compact(
-        self,
-        turns: list[Turn],
-        *,
-        model: Model,
-        spend_ledger: SpendLedger,
-    ) -> list[Turn]:
-        cut = _completed_indexes(turns)[-self.keep_recent_turns]
-        replaced, kept = turns[:cut], turns[cut:]
-        transcript = Message(
-            role="user", parts=[TextPart(text=_transcript(completed_messages(replaced)))]
-        )
+    async def _compact(
+        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+    ) -> Conversation:
+        cut = _completed_indexes(conversation.turns)[-self.keep_recent_turns]
+        replaced = Conversation(compaction=conversation.compaction, turns=conversation.turns[:cut])
+        transcript = Message(role="user", parts=[TextPart(text=_transcript(replaced.context))])
         reply = await model.acomplete(self.instructions, [transcript], spend_ledger=spend_ledger)
-        summary = Turn(
-            turn_id=None,
-            requested_model_id=model.litellm_model_id,
-            user_message=Message(
-                role="user",
-                parts=[
-                    TextPart(text=f"<conversation_summary>\n{reply.text}\n</conversation_summary>")
-                ],
-            ),
-            response_messages=[],
-            spend=_total_spend(replaced),
-        )
-        return [summary, *kept]
+        text = f"<conversation_summary>\n{reply.text}\n</conversation_summary>"
+        summary = Message(role="user", parts=[TextPart(text=text)])
+        compaction = Compaction(summary=summary, spend=replaced.spend)
+        return Conversation(compaction=compaction, turns=conversation.turns[cut:])
 
 
 def _completed_indexes(turns: list[Turn]) -> list[int]:
-    return [index for index, turn in enumerate(turns) if turn.error_message is None]
-
-
-def _total_spend(turns: list[Turn]) -> dict[str, Spend]:
-    spend_ledger = SpendLedger()
-    for turn in turns:
-        for answered_model_id, spend in turn.spend.items():
-            spend_ledger.record(answered_model_id, spend)
-    return spend_ledger.spend
+    return [index for index, turn in enumerate(turns) if not turn.is_failed]
 
 
 def _transcript(history: list[Message]) -> str:

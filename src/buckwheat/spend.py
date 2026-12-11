@@ -1,20 +1,26 @@
-"""The Spend of model calls."""
+"""The tokens and cost of model calls."""
 
 from typing import Self
 
-from buckwheat.cost import Cost
+from pydantic import Field
+
 from buckwheat.strict import StrictModel
-from buckwheat.usage import Usage
 
 
 class Spend(StrictModel):
-    """The Usage and Cost of one answering model."""
+    """The tokens and cost of model calls."""
 
-    usage: Usage
-    """The tokens consumed."""
+    input_tokens: int = Field(default=0, ge=0, strict=True)
+    """The number of input tokens."""
 
-    cost: Cost
-    """The cost of the tokens."""
+    output_tokens: int = Field(default=0, ge=0, strict=True)
+    """The number of output tokens, without the reasoning tokens."""
+
+    reasoning_tokens: int = Field(default=0, ge=0, strict=True)
+    """The number of tokens the model used to reason before its output."""
+
+    cost_usd: float | None = Field(default=0.0, ge=0, strict=True, allow_inf_nan=False)
+    """The price in US dollars; None if unknown."""
 
     def __add__(self, other: Self) -> Self:
         """Add two Spends.
@@ -23,6 +29,29 @@ class Spend(StrictModel):
             other: The Spend to add.
 
         Returns:
-            The sum.
+            The sum; its cost is unknown if either cost is.
         """
-        return type(self)(usage=self.usage + other.usage, cost=self.cost + other.cost)
+        cost_usd = (
+            None
+            if self.cost_usd is None or other.cost_usd is None
+            else self.cost_usd + other.cost_usd
+        )
+        return type(self)(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
+            cost_usd=cost_usd,
+        )
+
+
+class ModelCall(StrictModel):
+    """One model call: who answered, which message it wrote and what it spent."""
+
+    model_id: str
+    """The id of the model that answered."""
+
+    message_id: str
+    """The id of the Message the model replied with."""
+
+    spend: Spend
+    """The tokens and cost of the call."""

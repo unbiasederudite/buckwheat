@@ -68,3 +68,17 @@ def test_a_tool_result_is_only_allowed_in_a_tool_message(role: str) -> None:
 def test_a_tool_message_holds_only_tool_results() -> None:
     with pytest.raises(ValidationError, match="only tool_result"):
         Message(role="tool", parts=[RESULT, TextPart(text="extra")])
+
+
+def test_each_message_gets_its_own_id_unless_one_is_given() -> None:
+    first = Message(role="user", parts=[TextPart(text="hi")])
+    second = Message(role="user", parts=[TextPart(text="hi")])
+
+    assert first.id
+    assert first.id != second.id
+    assert Message(id="m1", role="user", parts=[TextPart(text="hi")]).id == "m1"
+
+
+def test_a_message_without_an_id_value_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="id"):
+        Message(id=None, role="user", parts=[])  # type: ignore[arg-type]

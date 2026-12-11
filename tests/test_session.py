@@ -5,7 +5,6 @@ from typing import Any
 
 import pytest
 
-from buckwheat.cost import Cost
 from buckwheat.exceptions import (
     AgentFailedError,
     NotAllowedError,
@@ -14,60 +13,68 @@ from buckwheat.exceptions import (
     ToolFailedError,
     TurnFailedError,
 )
-from buckwheat.harness import Harness
-from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.messages import Message, TextPart
-from buckwheat.session import Session
+from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.spend import Spend
-from buckwheat.tools.base import Tool
-from buckwheat.usage import Usage
 from fakes import (
-    FAKE_COST,
-    FAKE_USAGE,
+    FAKE_COST_USD,
+    FAKE_SPEND,
+    FAKE_TOKENS,
     HELPER,
     LARGE,
-    MODELS,
+    SMALL,
+    AgentSession,
     BlockingAgent,
     FailingAgent,
     FailsOnceAgent,
     RecordingAgent,
     ReturningAgent,
     SilentAgent,
-    SlowWriteMemory,
-    make_failing_harness,
+    SlowWriteStore,
+    by_model,
+    make_failing_session,
     make_harness,
     make_session,
+    python_tool,
+    reopen_session,
+    start_session,
+    tokens,
+    without_ids,
 )
 
 
-async def texts(session: Session) -> list[str]:
-    return [message.text for message in await session.history()]
+async def texts(session: AgentSession) -> list[str]:
+    return [message.text for message in await session.messages()]
 
 
-async def test_send_turn_returns_the_user_message_and_the_echoed_response_messages() -> None:
+async def test_run_turn_returns_the_user_message_and_the_echoed_response_messages() -> None:
     session = await make_session()
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
-    assert turn.user_message == Message(role="user", parts=[TextPart(text="hi")])
-    assert turn.response_messages == [Message(role="assistant", parts=[TextPart(text="echo: hi")])]
+    assert without_ids([turn.user_message]) == without_ids(
+        [Message(role="user", parts=[TextPart(text="hi")])]
+    )
+    assert without_ids(turn.response_messages) == without_ids(
+        [Message(role="assistant", parts=[TextPart(text="echo: hi")])]
+    )
 
 
 async def test_the_session_id_cannot_be_reassigned() -> None:
     session = await make_session()
-    original_id = session.session_id
+    original_id = session.id
 
     with pytest.raises(AttributeError):
-        session.session_id = "other"  # type: ignore[misc]
+        session.id = "other"  # type: ignore[misc]
 
-    assert session.session_id == original_id
+    assert session.id == original_id
 
 
 async def test_history_accumulates_across_turns_in_order() -> None:
     session = await make_session()
 
-    await session.send_turn("one")
-    await session.send_turn("two")
+    await session.run_turn("one")
+    await session.run_turn("two")
 
     assert await texts(session) == ["one", "echo: one", "two", "echo: two"]
 
@@ -75,149 +82,98 @@ async def test_history_accumulates_across_turns_in_order() -> None:
 async def test_turn_carries_the_usage_reported_by_the_agent() -> None:
     session = await make_session()
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
-    assert turn.usage == Usage(input_tokens=10, output_tokens=5)
-    assert turn.cost == FAKE_COST
+    assert tokens(turn.spend) == (10, 5)
+    assert turn.spend.cost_usd == FAKE_COST_USD
 
 
 async def test_session_usage_is_the_sum_of_its_turns() -> None:
     harness = make_harness()
-    session = await harness.create_session("helper")
-    other = await harness.create_session("helper")
+    session = await start_session(harness, HELPER)
+    other = await start_session(harness, HELPER)
 
-    assert await session.usage() == Usage()
+    assert await session.spend() == Spend()
 
-    await session.send_turn("one")
-    await session.send_turn("two")
+    await session.run_turn("one")
+    await session.run_turn("two")
 
-    assert await session.usage() == Usage(input_tokens=20, output_tokens=10)
-    assert await other.usage() == Usage()
+    assert tokens(await session.spend()) == (20, 10)
+    assert await other.spend() == Spend()
 
 
-async def test_turn_records_the_litellm_id_of_the_model_with_the_default_applying() -> None:
+async def test_the_spend_names_the_model_that_ran_with_the_default_applying() -> None:
     session = await make_session()
 
-    default_turn = await session.send_turn("hi")
-    chosen_turn = await session.send_turn("hi", requested_model_name="large")
+    default_turn = await session.run_turn("hi")
+    chosen_turn = await session.run_turn("hi", model=LARGE)
 
-    assert default_turn.requested_model_id == "test/small"
-    assert chosen_turn.requested_model_id == "test/large"
-
-
-@pytest.mark.parametrize("requested_model_name", ["gigantic", ""])
-async def test_an_unknown_requested_model_is_rejected_and_nothing_is_stored(
-    requested_model_name: str,
-) -> None:
-    session = await make_session()
-
-    with pytest.raises(NotAllowedError, match=f"Unknown model '{requested_model_name}'"):
-        await session.send_turn("hi", requested_model_name=requested_model_name)
-
-    assert await session.history() == []
-
-
-async def test_an_agent_whose_own_model_is_unknown_is_rejected_naming_the_model() -> None:
-    lost = HELPER.model_copy(update={"model_name": "gigantic"})
-    harness = Harness({"lost": lost}, MODELS, {}, InMemoryMemory())
-    session = await harness.create_session("lost")
-
-    with pytest.raises(NotAllowedError, match="Unknown model 'gigantic'"):
-        await session.send_turn("hi")
+    assert list(by_model(default_turn)) == ["test/small"]
+    assert list(by_model(chosen_turn)) == ["test/large"]
 
 
 async def test_agent_runs_on_the_requested_model_and_history_keeps_only_the_conversation() -> None:
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    harness = make_harness(recorder)
-    session = await harness.create_session("helper")
+    recorder = RecordingAgent(instructions="Be brief.", name="helper", model=SMALL)
+    session = await make_session(recorder)
 
-    await session.send_turn("hi", requested_model_name="large")
+    await session.run_turn("hi", model=LARGE)
 
     assert recorder.calls[0].history[0].text == "hi"
     assert recorder.calls[0].model == LARGE
     assert await texts(session) == ["hi", "echo: hi"]
 
 
-async def test_agent_receives_the_tools_it_names() -> None:
-    add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
-    other = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
-    harness = make_harness(recorder, tools={"add": add, "greet": other})
-    session = await harness.create_session("helper")
+async def test_agent_receives_its_own_tools_by_name() -> None:
+    add = python_tool("add")
+    recorder = RecordingAgent(name="helper", instructions="Be brief.", model=SMALL, tools=[add])
+    session = await make_session(recorder)
 
-    await session.send_turn("hi")
+    await session.run_turn("hi")
 
     assert recorder.calls[0].tools == {"add": add}
 
 
 @pytest.mark.parametrize("text", ["", "   ", "\n\t "])
 async def test_an_empty_or_blank_message_is_refused_and_nothing_is_stored(text: str) -> None:
-    session = await make_harness().create_session("helper")
+    session = await make_session()
 
     with pytest.raises(NotAllowedError, match="Cannot send message: it is empty"):
-        await session.send_turn(text)
+        await session.run_turn(text)
 
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
-async def test_an_offered_tool_list_replaces_the_agents_tools_and_is_stored_on_the_turn() -> None:
-    add = Tool.build_plugin({"type": "python", "path": "tool_samples:add"})
-    greet = Tool.build_plugin({"type": "python", "path": "tool_samples:greet"})
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["add"])
-    session = await make_harness(recorder, tools={"add": add, "greet": greet}).create_session(
-        "helper"
-    )
+async def test_an_offered_tool_list_replaces_the_agents_tools() -> None:
+    add = python_tool("add")
+    greet = python_tool("greet")
+    recorder = RecordingAgent(name="helper", instructions="Be brief.", model=SMALL, tools=[add])
+    session = await make_session(recorder)
 
-    default_turn = await session.send_turn("hi")
-    replaced_turn = await session.send_turn("hi", offered_tool_names=["greet"])
-    none_turn = await session.send_turn("hi", offered_tool_names=[])
+    await session.run_turn("hi")
+    await session.run_turn("hi", tools=[greet])
+    await session.run_turn("hi", tools=[])
 
     assert [call.tools for call in recorder.calls] == [{"add": add}, {"greet": greet}, {}]
-    assert [t.offered_tool_names for t in (default_turn, replaced_turn, none_turn)] == [
-        ["add"],
-        ["greet"],
-        [],
-    ]
 
 
-async def test_an_offered_tool_that_is_not_configured_is_not_allowed() -> None:
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    session = await make_harness(recorder).create_session("helper")
+async def test_agent_without_tools_receives_no_tools() -> None:
+    recorder = RecordingAgent(name="helper", instructions="Be brief.", model=SMALL)
+    session = await make_session(recorder)
 
-    with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
-        await session.send_turn("hi", offered_tool_names=["gone"])
-
-    assert recorder.calls == []
-    assert await texts(session) == []
-
-
-async def test_agent_without_tool_names_receives_no_tools() -> None:
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small")
-    session = await make_harness(recorder).create_session("helper")
-
-    await session.send_turn("hi")
+    await session.run_turn("hi")
 
     assert recorder.calls[0].tools == {}
 
 
-async def test_an_agent_naming_a_tool_that_is_not_configured_is_not_allowed() -> None:
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small", tool_names=["gone"])
-    session = await make_harness(recorder).create_session("helper")
-
-    with pytest.raises(NotAllowedError, match="Unknown tool 'gone'"):
-        await session.send_turn("hi")
-
-    assert recorder.calls == []
-
-
 async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> None:
     params = {"temperature": 0.9, "max_tokens": 50}
-    recorder = RecordingAgent(instructions="Be brief.", model_name="small", model_params=params)
-    harness = make_harness(recorder)
-    session = await harness.create_session("helper")
+    recorder = RecordingAgent(
+        instructions="Be brief.", name="helper", model=SMALL, model_params=params
+    )
+    session = await make_session(recorder)
 
-    await session.send_turn("hi", requested_model_name="large")
-    await session.send_turn("hi", requested_model_name="small")
+    await session.run_turn("hi", model=LARGE)
+    await session.run_turn("hi", model=SMALL)
 
     assert [call.model.litellm_params for call in recorder.calls] == [
         {"temperature": 0.9, "max_tokens": 50},
@@ -227,44 +183,43 @@ async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> No
 
 
 async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> None:
-    spent = Usage(input_tokens=3, output_tokens=1)
-    harness = make_failing_harness(
-        AgentFailedError("boom"), {"test/small": Spend(usage=spent, cost=FAKE_COST)}
+    spent = Spend(input_tokens=3, output_tokens=1)
+    session = await make_failing_session(
+        AgentFailedError("boom"),
+        {"test/small": spent.model_copy(update={"cost_usd": FAKE_COST_USD})},
     )
-    session = await harness.create_session("helper")
 
     with pytest.raises(TurnFailedError, match="boom"):
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
-    assert await session.history() == []
-    assert await session.usage() == spent
+    assert await session.messages() == []
+    assert tokens(await session.spend()) == (3, 1)
 
 
 async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> None:
-    harness = make_failing_harness(RuntimeError("bug"))
-    session = await harness.create_session("helper")
+    session = await make_failing_session(RuntimeError("bug"))
 
     with pytest.raises(TurnFailedError, match=r"^RuntimeError$"):
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
-    assert await session.history() == []
-    assert await session.usage() == Usage()
+    assert await session.messages() == []
+    assert await session.spend() == Spend()
 
 
 async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run() -> None:
-    blocker = BlockingAgent(instructions="Be brief.", model_name="small")
+    blocker = BlockingAgent(instructions="Be brief.", name="helper", model=SMALL)
     harness = make_harness(blocker)
-    busy = await harness.create_session("helper")
-    other = await harness.create_session("helper")
+    busy = await start_session(harness, blocker)
+    other = await start_session(harness, blocker)
 
     async with asyncio.timeout(5):
-        first_turn_task = asyncio.create_task(busy.send_turn("one"))
+        first_turn_task = asyncio.create_task(busy.run_turn("one"))
         await blocker.started.get()
 
-        with pytest.raises(SessionBusyError, match=busy.session_id):
-            await busy.send_turn("two")
+        with pytest.raises(SessionBusyError, match=busy.id):
+            await busy.run_turn("two")
 
-        second_turn_task = asyncio.create_task(other.send_turn("elsewhere"))
+        second_turn_task = asyncio.create_task(other.run_turn("elsewhere"))
         await blocker.started.get()
         blocker.release.set()
         await asyncio.gather(first_turn_task, second_turn_task)
@@ -274,13 +229,12 @@ async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run(
 
 
 async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
-    agent = FailsOnceAgent(instructions="Be brief.", model_name="small")
-    harness = make_harness(agent)
-    session = await harness.create_session("helper")
+    agent = FailsOnceAgent(instructions="Be brief.", name="helper", model=SMALL)
+    session = await make_session(agent)
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("lost")
-    await session.send_turn("kept")
+        await session.run_turn("lost")
+    await session.run_turn("kept")
 
     assert await texts(session) == ["kept", "echo: kept"]
 
@@ -299,147 +253,161 @@ async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
 async def test_failure_text_names_the_exception_type_and_the_text_only_of_our_own_errors(
     error: Exception, expected_error_message: str
 ) -> None:
-    memory = InMemoryMemory()
-    agent = FailingAgent(instructions="Be brief.", model_name="small", error=error)
-    harness = make_harness(agent, memory=memory)
-    session = await harness.create_session("helper")
+    store = InMemorySessionStore()
+    agent = FailingAgent(instructions="Be brief.", name="helper", model=SMALL, error=error)
+    session = await make_session(agent, store=store)
 
     with pytest.raises(TurnFailedError) as raised:
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
     assert str(raised.value) == expected_error_message
-    assert [turn.error_message for turn in await memory.list_turns(session.session_id)] == [
-        expected_error_message
-    ]
+    assert (await store.get_conversation(session.id)).turns == []  # no model call, nothing stored
 
 
-async def test_a_session_deleted_from_the_memory_raises_when_read() -> None:
-    memory = InMemoryMemory()
-    harness = make_harness(HELPER, memory=memory)
-    session = await harness.create_session("helper")
-    await memory.delete_session(session.session_id)
+async def test_a_session_deleted_from_the_session_store_raises_when_read() -> None:
+    store = InMemorySessionStore()
+    session = await make_session(HELPER, store=store)
+    await store.delete_session(session.id)
 
-    with pytest.raises(SessionNotFoundError, match=session.session_id):
-        await session.history()
+    with pytest.raises(SessionNotFoundError, match=session.id):
+        await session.messages()
 
 
 async def test_a_completed_turn_stores_the_context_its_last_model_call_ended_with() -> None:
-    memory = InMemoryMemory()
-    session = await make_harness(HELPER, memory=memory).create_session("helper")
-    assert await memory.get_context_tokens(session.session_id) is None
+    store = InMemorySessionStore()
+    session = await make_session(HELPER, store=store)
+    assert (await store.get_conversation(session.id)).context_size is None
 
-    await session.send_turn("hi")
+    await session.run_turn("hi")
 
-    expected = FAKE_USAGE.input_tokens + FAKE_USAGE.output_tokens
-    assert await memory.get_context_tokens(session.session_id) == expected
+    expected = sum(FAKE_TOKENS)
+    assert (await store.get_conversation(session.id)).context_size == expected
 
 
 async def test_a_turn_with_no_model_call_leaves_the_stored_context_alone() -> None:
-    memory = InMemoryMemory()
-    session = await make_harness(HELPER, memory=memory).create_session("helper")
-    await session.send_turn("works")
-    stored = await memory.get_context_tokens(session.session_id)
-    silent = SilentAgent(instructions="Be brief.", model_name="small")
-    same_session = await make_harness(silent, memory=memory).get_session(session.session_id)
+    store = InMemorySessionStore()
+    session = await make_session(HELPER, store=store)
+    await session.run_turn("works")
+    stored = (await store.get_conversation(session.id)).context_size
+    silent = SilentAgent(instructions="Be brief.", name="helper", model=SMALL)
+    same_session = await reopen_session(make_harness(silent, store=store), session.id, silent)
 
-    turn = await same_session.send_turn("no model needed")
+    turn = await same_session.run_turn("no model needed")
 
-    assert turn.spend == {}
+    assert by_model(turn) == {}
     assert stored is not None
-    assert await memory.get_context_tokens(session.session_id) == stored
+    assert (await store.get_conversation(session.id)).context_size == stored
 
 
 async def test_a_failed_turn_leaves_the_stored_context_alone() -> None:
-    memory = InMemoryMemory()
-    session = await make_harness(HELPER, memory=memory).create_session("helper")
-    await session.send_turn("works")
-    stored = await memory.get_context_tokens(session.session_id)
+    store = InMemorySessionStore()
+    session = await make_session(HELPER, store=store)
+    await session.run_turn("works")
+    stored = (await store.get_conversation(session.id)).context_size
     failing = FailingAgent(
         instructions="Be brief.",
-        model_name="small",
+        name="helper",
+        model=SMALL,
         error=RuntimeError("x"),
         spent={},
     )
-    same_session = await make_harness(failing, memory=memory).get_session(session.session_id)
+    same_session = await reopen_session(make_harness(failing, store=store), session.id, failing)
 
     with pytest.raises(TurnFailedError):
-        await same_session.send_turn("fails")
+        await same_session.run_turn("fails")
 
     assert stored is not None
-    assert await memory.get_context_tokens(session.session_id) == stored
+    assert (await store.get_conversation(session.id)).context_size == stored
 
 
-SPENT = {"test/small": Spend(usage=Usage(input_tokens=3, output_tokens=2), cost=Cost(usd=0.5))}
+SPENT = {"test/small": Spend(input_tokens=3, output_tokens=2, cost_usd=0.5)}
 
 
 async def test_a_cancelled_turn_is_stored_as_failed_with_the_spend_of_its_finished_calls() -> None:
-    blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
-    session = await make_harness(blocker).create_session("helper")
-    task = asyncio.create_task(session.send_turn("hi"))
+    blocker = BlockingAgent(instructions="Be brief.", name="helper", model=SMALL, spent=SPENT)
+    session = await make_session(blocker)
+    task = asyncio.create_task(session.run_turn("hi"))
     await blocker.started.get()
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    [stored] = await session._memory.list_turns(session.session_id)
-    assert stored.error_message == "CancelledError"
+    [stored] = (await session._stored_session.get_conversation()).turns
+    assert stored.response_messages == []
     assert stored.user_message.text == "hi"
     assert stored.response_messages == []
-    assert stored.spend == SPENT
-    assert await session.history() == []
-    assert await session.usage() == SPENT["test/small"].usage
+    assert by_model(stored) == SPENT
+    assert await session.messages() == []
+    assert await session.spend() == SPENT["test/small"]
 
 
 async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_session() -> None:
-    blocker = BlockingAgent(instructions="Be brief.", model_name="small", spent=SPENT)
-    session = await make_harness(blocker).create_session("helper")
+    blocker = BlockingAgent(instructions="Be brief.", name="helper", model=SMALL, spent=SPENT)
+    session = await make_session(blocker)
     blocker.release.set()
-    await session.send_turn("one")
-    context_before = await session._memory.get_context_tokens(session.session_id)
+    await session.run_turn("one")
+    context_before = (await session._stored_session.get_conversation()).context_size
     blocker.release.clear()
-    task = asyncio.create_task(session.send_turn("two"))
+    task = asyncio.create_task(session.run_turn("two"))
     await blocker.started.get()  # the first run's signal
     await blocker.started.get()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert await session._memory.get_context_tokens(session.session_id) == context_before
+    assert (await session._stored_session.get_conversation()).context_size == context_before
     blocker.release.set()
-    turn = await session.send_turn("three")
+    turn = await session.run_turn("three")
 
-    assert turn.error_message is None
-    assert [m.text for m in await session.history() if m.role == "user"] == ["one", "three"]
+    assert turn.response_messages
+    assert [m.text for m in await session.messages() if m.role == "user"] == ["one", "three"]
 
 
 async def test_a_cancellation_during_a_slow_save_stops_it_and_frees_the_session() -> None:
-    memory = SlowWriteMemory()
-    session = await make_harness(memory=memory).create_session("helper")
-    task = asyncio.create_task(session.send_turn("first"))
-    await memory.writing.wait()
+    store = SlowWriteStore()
+    session = await make_session(store=store)
+    task = asyncio.create_task(session.run_turn("first"))
+    await store.writing.wait()
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await session.send_turn("second")
+    await session.run_turn("second")
 
-    stored = await memory.list_turns(session.session_id)
+    stored = (await store.get_conversation(session.id)).turns
     assert [turn.user_message.text for turn in stored] == ["second"]
 
 
 @pytest.mark.parametrize("response", [None, "a text", ["a text"]])
-async def test_an_agent_that_returns_no_list_of_messages_fails_the_turn_which_is_stored(
+async def test_an_agent_that_returns_no_list_of_messages_fails_the_turn(
     response: Any,
 ) -> None:
-    memory = InMemoryMemory()
-    agent = ReturningAgent(instructions="Be brief.", model_name="small", response=response)
-    session = await make_harness(agent, memory=memory).create_session("helper")
+    store = InMemorySessionStore()
+    agent = ReturningAgent(instructions="Be brief.", name="helper", model=SMALL, response=response)
+    session = await make_session(agent, store=store)
     expected = "AgentFailedError: Cannot run agent: it did not return a list of Messages"
 
     with pytest.raises(TurnFailedError) as caught:
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
     assert str(caught.value) == expected
-    [stored] = await memory.list_turns(session.session_id)
-    assert stored.error_message == expected
+    assert await session.messages() == []
+
+
+async def test_an_agent_that_returns_no_messages_fails_the_turn_which_keeps_its_spend() -> None:
+    store = InMemorySessionStore()
+    spent = {"test/small": FAKE_SPEND}
+    agent = ReturningAgent(
+        instructions="Be brief.", name="helper", model=SMALL, response=[], spent=spent
+    )
+    session = await make_session(agent, store=store)
+
+    with pytest.raises(TurnFailedError) as caught:
+        await session.run_turn("hi")
+
+    assert str(caught.value) == "AgentFailedError: Cannot run agent: it returned no Messages"
+    [stored] = (await store.get_conversation(session.id)).turns
+    assert stored.response_messages == []
+    assert stored.spend == FAKE_SPEND
+    assert await session.messages() == []

@@ -6,14 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Setup in code, without a configuration file. See [Setting up in code](docs/usage.md#setting-up-in-code).
+- Deleting a conversation, with `Harness.delete_session()`.
+- Each turn records the agent that ran it and its model calls.
+
 ### Changed
 
-- **Breaking:** the `max_user_message_chars` setting is removed, so a configuration that sets it is rejected. Check the length of a message in your application before you send it. A blank message is still refused.
-- **Breaking:** `SessionManager` is now `Harness`, and `build_session_manager` is `build_harness`. The `session_created` event now comes from the logger `buckwheat.harness`.
-- **Breaking:** the `Session` constructor takes a `turn_runner` instead of `compaction`. Get Sessions from a `Harness`, which builds them.
-- A Turn that offers the same Tool twice is refused with a `NotAllowedError`. Before, the duplicate was stored in `offered_tool_names` and ignored.
-- **Breaking:** a Memory plugin has no `set_context_tokens`. `add_turn` takes `context_tokens` and stores the Turn and the size in one step.
-- The `turn_finished` event now comes from the logger `buckwheat.turn_saver` and `compaction_finished` from `buckwheat.compactor`, not `buckwheat.session`. Filters on the `buckwheat` logger are not affected.
+- **Breaking:** many names changed, such as `SessionManager` to `Harness`, `Memory` to `SessionStore` and `send_turn` to `run_turn`. See the [API reference](https://unbiasederudite.github.io/buckwheat/).
+- **Breaking:** the configuration format changed: `memory` is now `session_store`, `model_name` is `model`, `tool_names` is `tools`, a tool's `path` is `function`, and compaction is set on each agent as `compactor`.
+- **Breaking:** a conversation no longer belongs to one agent: you pass the agent to each turn.
+- **Breaking:** custom agent, session store and compactor plugins must be updated. See [Plugins](docs/plugins.md).
+- **Breaking:** usage and cost are now one total, `spend`, and output tokens no longer include reasoning tokens.
+- **Breaking:** the compaction summary is no longer part of the conversation's messages.
+- **Breaking:** failed and cancelled turns are stored only if a model replied, and without the error message.
+- **Breaking:** conversations stored by an earlier version must be converted.
+- **Breaking:** some log events, fields and logger names changed.
+
+### Removed
+
+- **Breaking:** the limit on message length, `max_user_message_chars`.
 
 ## [0.1.1] - 2026-12-03
 

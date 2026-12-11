@@ -6,15 +6,13 @@ from pathlib import Path
 import pytest
 
 from buckwheat.agents.base import Agent
-from buckwheat.cost import Cost
 from buckwheat.exceptions import ModelFailedError, TurnFailedError
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
 from buckwheat.spend import Spend
-from buckwheat.usage import Usage
 from e2e_support import SINGLE, open_session, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS, fake_litellm, litellm_reply
+from fakes import SUMMARY_INSTRUCTIONS, by_model, fake_litellm, litellm_reply
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
@@ -23,7 +21,7 @@ HI = [Message(role="user", parts=[TextPart(text="hi")])]
 
 
 def spend_of_one_call() -> Spend:
-    return Spend(usage=Usage(input_tokens=1, output_tokens=1), cost=Cost())
+    return Spend(input_tokens=1, output_tokens=1, cost_usd=0.0)
 
 
 def test_a_ledger_has_no_limit_until_it_is_given_one() -> None:
@@ -31,21 +29,21 @@ def test_a_ledger_has_no_limit_until_it_is_given_one() -> None:
 
     assert (ledger.max_calls, ledger.calls_left) == (None, None)
 
-    ledger.record("m", spend_of_one_call())
+    ledger.record("m", "reply", spend_of_one_call())
 
     assert ledger.calls_left is None
 
 
 def test_a_limit_counts_the_calls_made_after_it_is_given() -> None:
     ledger = SpendLedger()
-    ledger.record("summary", spend_of_one_call())
+    ledger.record("summary", "reply", spend_of_one_call())
 
     ledger.limit_calls(2)
     assert (ledger.max_calls, ledger.calls_left) == (2, 2)
 
-    ledger.record("m", spend_of_one_call())
+    ledger.record("m", "reply", spend_of_one_call())
     assert ledger.calls_left == 1
-    ledger.record("m", spend_of_one_call())
+    ledger.record("m", "reply", spend_of_one_call())
     assert ledger.calls_left == 0
 
     ledger.limit_calls(None)
@@ -91,7 +89,7 @@ async def test_a_ledger_without_a_limit_allows_any_number_of_calls(
 
 def test_the_limit_of_an_agent_must_be_above_zero() -> None:
     with pytest.raises(ValueError, match="greater than 0"):
-        Agent.build_plugin({**tool_agent(["add"]), "max_model_calls": 0})
+        Agent.registry.build({**tool_agent(["add"]), "max_model_calls": 0})
 
 
 async def test_a_tool_loop_stops_when_the_next_model_call_would_pass_the_limit(
@@ -104,12 +102,12 @@ async def test_a_tool_loop_stops_when_the_next_model_call_would_pass_the_limit(
     with pytest.raises(
         TurnFailedError, match="Cannot call model: 1 calls made in this Turn, the limit is 1"
     ):
-        await session.send_turn("Add 2 and 3")
+        await session.run_turn("Add 2 and 3")
 
-    [failed] = await session._memory.list_turns(session.session_id)
+    [failed] = (await session._stored_session.get_conversation()).turns
     assert len(provider.requests) == 1
     assert failed.response_messages == []
-    assert sum(s.usage.input_tokens for s in failed.spend.values()) == 7
+    assert sum(s.input_tokens for s in by_model(failed).values()) == 7
 
 
 async def test_a_loop_within_the_limit_finishes(tmp_path: Path, scripted: Scripted) -> None:
@@ -117,15 +115,15 @@ async def test_a_loop_within_the_limit_finishes(tmp_path: Path, scripted: Script
     agents = {"assistant": {**tool_agent(["add"]), "max_model_calls": 2}}
     session = await open_session(tmp_path, provider, agents=agents)
 
-    turn = await session.send_turn("Add 2 and 3")
+    turn = await session.run_turn("Add 2 and 3")
 
     assert turn.response_messages[-1].text == "The sum is 5."
 
 
 def summarizing_session_parts(max_model_calls: int) -> tuple[dict[str, object], dict[str, object]]:
-    compaction = {
+    compactor = {
         "type": "summarize",
-        "model_name": "small",
+        "model": "small",
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": 0.8,
         "keep_recent_turns": 1,
@@ -133,11 +131,11 @@ def summarizing_session_parts(max_model_calls: int) -> tuple[dict[str, object], 
     plain = {
         "type": "langgraph",
         "instructions": "Answer briefly.",
-        "model_name": "small",
+        "model": "small",
         "entrypoint": SINGLE,
         "max_model_calls": max_model_calls,
     }
-    return compaction, plain
+    return compactor, plain
 
 
 async def test_the_summarizers_call_does_not_use_up_the_agents_calls(
@@ -150,19 +148,19 @@ async def test_the_summarizers_call_does_not_use_up_the_agents_calls(
         text_reply("They counted words."),
         text_reply("answer 3"),
     )
-    compaction, plain = summarizing_session_parts(max_model_calls=1)
+    compactor, plain = summarizing_session_parts(max_model_calls=1)
     session = await open_session(
         tmp_path,
         provider,
         "plain",
         agents={"plain": plain},
-        compaction=compaction,
+        compactor=compactor,
         context_window=60,
     )
-    await session.send_turn(f"first {words}")
-    await session.send_turn(f"second {words}")
+    await session.run_turn(f"first {words}")
+    await session.run_turn(f"second {words}")
 
-    turn = await session.send_turn(f"third {words}")
+    turn = await session.run_turn(f"third {words}")
 
     assert turn.response_messages[-1].text == "answer 3"
     assert len(provider.requests) == 4  # the summary, and the one call the Agent may make
@@ -179,21 +177,21 @@ async def test_a_tool_loop_that_fits_its_limit_is_not_cut_short_by_a_summary(
         tool_reply(ADD_2_3),
         text_reply("The sum is 5."),
     )
-    compaction = {
+    compactor = {
         "type": "summarize",
-        "model_name": "small",
+        "model": "small",
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": 0.8,
         "keep_recent_turns": 1,
     }
     agents = {"assistant": {**tool_agent(["add"]), "max_model_calls": 2}}
     session = await open_session(
-        tmp_path, provider, agents=agents, compaction=compaction, context_window=60
+        tmp_path, provider, agents=agents, compactor=compactor, context_window=60
     )
-    await session.send_turn(f"first {words}")
-    await session.send_turn(f"second {words}")
+    await session.run_turn(f"first {words}")
+    await session.run_turn(f"second {words}")
 
-    turn = await session.send_turn(f"Add 2 and 3 {words}")
+    turn = await session.run_turn(f"Add 2 and 3 {words}")
 
     assert turn.response_messages[-1].text == "The sum is 5."
     assert len(provider.requests) == 5
@@ -203,7 +201,7 @@ def runaway_agent(**fields: object) -> dict[str, object]:
     return {
         "type": "langgraph",
         "instructions": "Answer briefly.",
-        "model_name": "small",
+        "model": "small",
         "entrypoint": "sample_graphs:build_runaway",
         **fields,
     }
@@ -219,7 +217,7 @@ async def test_the_model_call_limit_stops_a_graph_that_never_ends(
     with pytest.raises(
         TurnFailedError, match="Cannot call model: 3 calls made in this Turn, the limit is 3"
     ):
-        await session.send_turn("Go")
+        await session.run_turn("Go")
 
     assert len(provider.requests) == 3
 
@@ -233,14 +231,14 @@ async def test_parallel_nodes_that_call_at_the_same_moment_can_pass_the_limit_by
         "assistant": {
             "type": "langgraph",
             "instructions": "Answer briefly.",
-            "model_name": "small",
+            "model": "small",
             "entrypoint": "sample_graphs:build_parallel_sync",
             "max_model_calls": 1,
         }
     }
     session = await open_session(tmp_path, provider, agents=agents)
 
-    turn = await session.send_turn("Go")
+    turn = await session.run_turn("Go")
 
     assert len(provider.requests) == 2  # both started before either was recorded
-    assert turn.error_message is None
+    assert turn.response_messages

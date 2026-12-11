@@ -7,11 +7,11 @@ import math
 import time
 from collections.abc import Mapping
 from typing import Any, Self
+from uuid import uuid4
 
 from pydantic import Field
 from pydantic_core import to_json
 
-from buckwheat.cost import Cost
 from buckwheat.exceptions import ModelFailedError, describe_error
 from buckwheat.ledger import SpendLedger
 from buckwheat.logs import current_turn_fields, milliseconds_since
@@ -19,7 +19,6 @@ from buckwheat.messages import Message, Part, TextPart, ToolCallPart
 from buckwheat.spend import Spend
 from buckwheat.strict import StrictModel
 from buckwheat.tools.base import Tool
-from buckwheat.usage import Usage
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +173,7 @@ class Model(StrictModel):
         messages = [{"role": "system", "content": instructions}]
         for message in history:
             messages.extend(_to_litellm_messages(message))
-        messages = _merge_user_messages(messages)  # Some providers refuse two in a row.
+        messages = _merge_messages_in_a_row(messages)  # Some providers refuse two in a row.
         # The request's own arguments come last: the parameters cannot replace them.
         request: dict[str, Any] = {
             **self.litellm_params,
@@ -182,9 +181,7 @@ class Model(StrictModel):
             "messages": messages,
         }
         if tools:
-            request["tools"] = [
-                _to_litellm_tool(tool_name, tool) for tool_name, tool in tools.items()
-            ]
+            request["tools"] = [_to_litellm_tool(tool) for tool in tools.values()]
             # Without this LiteLLM imports its MCP gateway, which needs the `mcp` package.
             request["_skip_mcp_handler"] = True
         return request
@@ -208,20 +205,25 @@ def _read_response(
     try:
         try:
             answered_model_id = _answered_model_id(response, requested_model_id)
-            usage = Usage(
+            output_tokens, reasoning_tokens = _split_completion_tokens(response.usage)
+            spend = Spend(
                 input_tokens=response.usage.prompt_tokens,
-                output_tokens=response.usage.completion_tokens,
+                output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
+                cost_usd=_to_cost_usd(response),
             )
-            spend = Spend(usage=usage, cost=_to_cost(response))
-            spend_ledger.record(answered_model_id, spend)  # Before the message: kept if it is bad.
+            message_id = uuid4().hex
+            # Before the message is read: the spend is kept if the message is bad.
+            spend_ledger.record(answered_model_id, message_id, spend)
             reply_fields.update(
                 answered_model_id=answered_model_id,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
-                cost_usd=spend.cost.usd,
+                input_tokens=spend.input_tokens,
+                output_tokens=spend.output_tokens,
+                reasoning_tokens=spend.reasoning_tokens,
+                cost_usd=spend.cost_usd,
             )
             reply_fields["finish_reason"] = response.choices[0].finish_reason
-            message = _to_message(response)
+            message = _to_message(response, message_id)
         except ModelFailedError:
             raise  # Already a ModelFailedError: not wrapped again.
         except Exception as error:
@@ -253,15 +255,27 @@ def _read_response(
     return message
 
 
-def _to_cost(response: Any) -> Cost:
+def _split_completion_tokens(usage: Any) -> tuple[int, int]:
+    details = getattr(usage, "completion_tokens_details", None)
+    reasoning_tokens = getattr(details, "reasoning_tokens", None)
+    if not isinstance(reasoning_tokens, int) or reasoning_tokens < 0:
+        reasoning_tokens = 0
+    completion_tokens = usage.completion_tokens
+    # More reasoning than completion tokens means the provider counts them apart already.
+    if reasoning_tokens > completion_tokens:
+        return completion_tokens, reasoning_tokens
+    return completion_tokens - reasoning_tokens, reasoning_tokens
+
+
+def _to_cost_usd(response: Any) -> float | None:
     amount = response.hidden_params.get("response_cost")
     # The cost is unknown if LiteLLM gives None or anything that is not a real amount.
     if isinstance(amount, bool) or not isinstance(amount, int | float):
-        return Cost(usd=None)
-    return Cost(usd=amount if math.isfinite(amount) and amount >= 0 else None)
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
 
 
-def _to_message(response: Any) -> Message:
+def _to_message(response: Any, message_id: str) -> Message:
     choice = response.choices[0]
     problem = _UNFINISHED_REASONS.get(choice.finish_reason)
     if problem is not None:
@@ -273,7 +287,7 @@ def _to_message(response: Any) -> Message:
     if not parts:
         msg = "Cannot read reply: no text"
         raise ModelFailedError(msg)
-    return Message(role="assistant", parts=parts)
+    return Message(id=message_id, role="assistant", parts=parts)
 
 
 def _answered_model_id(response: Any, requested_model_id: str) -> str:
@@ -294,22 +308,30 @@ def _to_tool_call_part(tool_call: Any) -> ToolCallPart:
     )
 
 
-def _to_litellm_tool(tool_name: str, tool: Tool) -> dict[str, Any]:
-    function = {"name": tool_name, "description": tool.description, "parameters": tool.input_schema}
+def _to_litellm_tool(tool: Tool) -> dict[str, Any]:
+    function = {"name": tool.name, "description": tool.description, "parameters": tool.input_schema}
     return {"type": "function", "function": function}
 
 
-def _merge_user_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _merge_messages_in_a_row(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     for message in messages:
-        if message["role"] == "user" and merged and merged[-1]["role"] == "user":
-            merged[-1] = {
-                **merged[-1],
-                "content": f"{merged[-1]['content']}\n\n{message['content']}",
-            }
+        role = message["role"]
+        # Tool results stay apart: each one answers its own call.
+        if role in ("user", "assistant") and merged and merged[-1]["role"] == role:
+            merged[-1] = _join_messages(merged[-1], message)
         else:
             merged.append(message)
     return merged
+
+
+def _join_messages(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    content = "\n\n".join(text for text in (first["content"], second["content"]) if text)
+    joined = {**first, "content": content}
+    tool_calls = [*first.get("tool_calls", []), *second.get("tool_calls", [])]
+    if tool_calls:
+        joined["tool_calls"] = tool_calls
+    return joined
 
 
 def _to_litellm_messages(message: Message) -> list[dict[str, Any]]:

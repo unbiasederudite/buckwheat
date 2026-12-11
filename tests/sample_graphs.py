@@ -3,7 +3,13 @@
 from typing import Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -98,6 +104,25 @@ def build_silent(llm: BaseChatModel) -> Graph:
     return builder.compile()
 
 
+def build_answers_then_checks(llm: BaseChatModel) -> Graph:
+    """Build a node that answers, then one that checks the answer and adds nothing."""
+
+    async def answer(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await llm.ainvoke(state["messages"])]}
+
+    async def check(state: MessagesState) -> dict[str, list[Any]]:
+        await llm.ainvoke(f"Is this polite? {state['messages'][-1].text}")
+        return {"messages": []}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("answer", answer)
+    builder.add_node("check", check)
+    builder.add_edge(START, "answer")
+    builder.add_edge("answer", "check")
+    builder.add_edge("check", END)
+    return builder.compile()
+
+
 def build_calls_but_adds_nothing(llm: BaseChatModel) -> Graph:
     """Build one node that calls the chat model and then adds no message."""
 
@@ -166,6 +191,37 @@ def build_reply_with_a_guessable_id(llm: BaseChatModel) -> Graph:
         return {"messages": [AIMessage(content="the reply", id="history-0")]}
 
     builder = StateGraph(MessagesState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    return builder.compile()
+
+
+def build_adds_other_roles(llm: BaseChatModel) -> Graph:
+    """Build one node that adds a user and a system message before its reply."""
+
+    def reply(state: MessagesState) -> dict[str, list[Any]]:
+        notes = [HumanMessage(content="a note"), SystemMessage(content="a rule")]
+        return {"messages": [*notes, AIMessage(content="the reply")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    return builder.compile()
+
+
+class PlainState(TypedDict):
+    messages: list[Any]
+
+
+def build_without_message_ids(llm: BaseChatModel) -> Graph:
+    """Build one node whose state keeps messages as given, so that its reply has no id."""
+
+    def reply(state: PlainState) -> dict[str, list[Any]]:
+        return {"messages": [*state["messages"], AIMessage(content="the reply")]}
+
+    builder = StateGraph(PlainState)
     builder.add_node("reply", reply)
     builder.add_edge(START, "reply")
     builder.add_edge("reply", END)

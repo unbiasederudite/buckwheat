@@ -4,11 +4,9 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-
-from buckwheat.exceptions import NotAllowedError
 from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from e2e_support import open_session, tool_agent
+from fakes import by_model, python_tool, without_ids
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
@@ -27,21 +25,21 @@ async def test_a_tool_loop_runs_from_the_config_file_to_the_final_answer(
     provider = scripted(tool_reply(ADD_2_3), text_reply("The sum is 5."))
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("What is 2 + 3?")
+    turn = await session.run_turn("What is 2 + 3?")
 
-    assert turn.error_message is None
-    assert turn.response_messages == [
-        Message(
-            role="assistant",
-            parts=[
-                ToolCallPart(tool_call_id="call_1", tool_name="add", arguments={"a": 2, "b": 3})
-            ],
-        ),
-        Message(role="tool", parts=[ToolResultPart(tool_call_id="call_1", text="5")]),
-        Message(role="assistant", parts=[TextPart(text="The sum is 5.")]),
-    ]
-    assert turn.offered_tool_names == ["add", "greet"]
-    assert turn.requested_model_id == "openai/gpt-4o-mini"
+    assert turn.response_messages
+    assert without_ids(turn.response_messages) == without_ids(
+        [
+            Message(
+                role="assistant",
+                parts=[
+                    ToolCallPart(tool_call_id="call_1", tool_name="add", arguments={"a": 2, "b": 3})
+                ],
+            ),
+            Message(role="tool", parts=[ToolResultPart(tool_call_id="call_1", text="5")]),
+            Message(role="assistant", parts=[TextPart(text="The sum is 5.")]),
+        ]
+    )
     assert provider.unscripted_requests == 0
 
 
@@ -51,7 +49,7 @@ async def test_the_model_is_offered_the_tools_with_their_schemas_and_sees_the_re
     provider = scripted(tool_reply(ADD_2_3), text_reply("The sum is 5."))
     session = await open_session(tmp_path, provider)
 
-    await session.send_turn("What is 2 + 3?")
+    await session.run_turn("What is 2 + 3?")
 
     first, second = provider.requests
     assert [tool["function"]["name"] for tool in first["tools"]] == ["add", "greet"]
@@ -78,7 +76,7 @@ async def test_a_long_tool_result_reaches_the_model_and_the_history_cut_and_mark
         tmp_path, provider, agents=agents, tool_fields={"repeat": {"max_result_chars": 10}}
     )
 
-    turn = await session.send_turn("Repeat it")
+    turn = await session.run_turn("Repeat it")
 
     sent = str(tool_messages(provider.requests[1])[0]["content"])
     assert sent.startswith("ababababab\n[truncated: showing 10 of 200 characters")
@@ -97,7 +95,7 @@ async def test_a_tool_that_takes_too_long_is_reported_to_the_model_and_the_turn_
         tmp_path, provider, agents=agents, tool_fields={"sleep_async": {"timeout": 0.05}}
     )
 
-    turn = await session.send_turn("Sleep")
+    turn = await session.run_turn("Sleep")
 
     assert tool_messages(provider.requests[1])[0]["content"] == (
         "ToolFailedError: Cannot run tool: timed out after 0.05 seconds"
@@ -117,15 +115,14 @@ async def test_a_turn_adds_up_the_spend_of_every_model_call_in_its_loop(
     )
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("What is 2 + 3?")
+    turn = await session.run_turn("What is 2 + 3?")
 
-    [(answered_model_id, spend)] = turn.spend.items()
+    [(answered_model_id, spend)] = by_model(turn).items()
     assert answered_model_id == "gpt-4o-mini-2024-07-18"
-    assert (spend.usage.input_tokens, spend.usage.output_tokens) == (50, 11)
-    assert spend.cost.usd is not None
-    assert spend.cost.usd > 0
-    assert await session.usage() == turn.usage
-    assert await session.cost() == turn.cost
+    assert (spend.input_tokens, spend.output_tokens) == (50, 11)
+    assert spend.cost_usd is not None
+    assert spend.cost_usd > 0
+    assert await session.spend() == turn.spend
 
 
 async def test_the_next_turn_sends_the_earlier_tool_exchange_back_to_the_model(
@@ -133,9 +130,9 @@ async def test_the_next_turn_sends_the_earlier_tool_exchange_back_to_the_model(
 ) -> None:
     provider = scripted(tool_reply(ADD_2_3), text_reply("The sum is 5."), text_reply("It was 5."))
     session = await open_session(tmp_path, provider)
-    await session.send_turn("What is 2 + 3?")
+    await session.run_turn("What is 2 + 3?")
 
-    await session.send_turn("What was the result?")
+    await session.run_turn("What was the result?")
 
     third = provider.requests[2]
     assert [m["role"] for m in third["messages"]] == [
@@ -160,7 +157,7 @@ async def test_parallel_tool_calls_in_one_reply_all_run_and_answer_in_order(
     )
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Add 1+2 and 3+4")
+    turn = await session.run_turn("Add 1+2 and 3+4")
 
     assert [message.role for message in turn.response_messages] == [
         "assistant",
@@ -186,7 +183,7 @@ async def test_a_second_tool_call_can_use_the_result_of_the_first(
     )
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Add 2 and 3, then add 10 to the result")
+    turn = await session.run_turn("Add 2 and 3, then add 10 to the result")
 
     assert [message.role for message in turn.response_messages] == [
         "assistant",
@@ -196,8 +193,8 @@ async def test_a_second_tool_call_can_use_the_result_of_the_first(
         "assistant",
     ]
     assert [m["content"] for m in tool_messages(provider.requests[2])] == ["5", "15"]
-    assert len(turn.spend) == 1
-    assert turn.usage.input_tokens == 21
+    assert len(by_model(turn)) == 1
+    assert turn.spend.input_tokens == 21
 
 
 async def test_a_tool_that_raises_gives_the_model_only_the_error_type_not_the_secret(
@@ -210,9 +207,9 @@ async def test_a_tool_that_raises_gives_the_model_only_the_error_type_not_the_se
         tmp_path, provider, agents={"assistant": tool_agent(["leaks_secret"])}
     )
 
-    turn = await session.send_turn("Run the tool")
+    turn = await session.run_turn("Run the tool")
 
-    assert turn.error_message is None
+    assert turn.response_messages
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
     assert result.is_error
@@ -230,7 +227,7 @@ async def test_arguments_of_the_wrong_type_come_back_as_an_error_naming_the_fiel
     )
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Add CANARY and 1")
+    turn = await session.run_turn("Add CANARY and 1")
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
@@ -238,7 +235,7 @@ async def test_arguments_of_the_wrong_type_come_back_as_an_error_naming_the_fiel
     assert "invalid arguments" in result.text
     assert "CANARY" not in result.text
     assert "a" in result.text.splitlines()[2].strip()
-    assert turn.error_message is None
+    assert turn.response_messages
 
 
 async def test_a_tool_the_model_invents_is_answered_with_an_error_and_the_turn_goes_on(
@@ -247,14 +244,14 @@ async def test_a_tool_the_model_invents_is_answered_with_an_error_and_the_turn_g
     provider = scripted(tool_reply(("c1", "nope", "{}")), text_reply("I cannot do that."))
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Use nope")
+    turn = await session.run_turn("Use nope")
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
     assert result.is_error
     assert "nope" in result.text
     assert turn.response_messages[-1].text == "I cannot do that."
-    assert turn.error_message is None
+    assert turn.response_messages
 
 
 async def test_a_turn_can_offer_no_tools_or_other_tools_than_the_agents_defaults(
@@ -263,13 +260,11 @@ async def test_a_turn_can_offer_no_tools_or_other_tools_than_the_agents_defaults
     provider = scripted(text_reply("no tools"), text_reply("only greet"))
     session = await open_session(tmp_path, provider)
 
-    none_turn = await session.send_turn("hi", offered_tool_names=[])
-    greet_turn = await session.send_turn("hi again", offered_tool_names=["greet"])
+    await session.run_turn("hi", tools=[])
+    await session.run_turn("hi again", tools=[python_tool("greet")])
 
     assert "tools" not in provider.requests[0]
     assert [t["function"]["name"] for t in provider.requests[1]["tools"]] == ["greet"]
-    assert none_turn.offered_tool_names == []
-    assert greet_turn.offered_tool_names == ["greet"]
 
 
 async def test_a_tool_not_in_the_agents_defaults_can_be_chosen_for_one_turn_and_runs(
@@ -278,7 +273,7 @@ async def test_a_tool_not_in_the_agents_defaults_can_be_chosen_for_one_turn_and_
     provider = scripted(tool_reply(("c1", "as_dict", "{}")), text_reply("done"))
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Use as_dict", offered_tool_names=["as_dict"])
+    turn = await session.run_turn("Use as_dict", tools=[python_tool("as_dict")])
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
@@ -291,7 +286,7 @@ async def test_a_tool_the_agent_was_not_offered_this_turn_is_refused_even_if_con
     provider = scripted(tool_reply(("c1", "as_dict", "{}")), text_reply("sorry"))
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Use as_dict")
+    turn = await session.run_turn("Use as_dict")
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
@@ -306,7 +301,7 @@ async def test_non_ascii_text_survives_the_tool_arguments_the_result_and_the_nex
     provider = scripted(tool_reply(("c1", "greet", arguments)), text_reply("Hello, Zo\u00eb"))
     session = await open_session(tmp_path, provider)
 
-    turn = await session.send_turn("Greet Zo\u00eb")
+    turn = await session.run_turn("Greet Zo\u00eb")
 
     result = turn.response_messages[1].parts[0]
     assert isinstance(result, ToolResultPart)
@@ -325,7 +320,7 @@ async def test_an_async_tool_and_a_tool_returning_a_dict_run_in_the_same_loop(
         tmp_path, provider, agents={"assistant": tool_agent(["add_async", "as_dict"])}
     )
 
-    turn = await session.send_turn("Use both")
+    turn = await session.run_turn("Use both")
 
     texts = [
         m.parts[0].text for m in turn.response_messages[1:3] if m.parts[0].type == "tool_result"
@@ -340,7 +335,7 @@ async def test_many_turns_keep_a_growing_history_in_order(
     session = await open_session(tmp_path, provider, "plain")
 
     for i in range(15):
-        await session.send_turn(f"question {i}")
+        await session.run_turn(f"question {i}")
 
     last = provider.requests[-1]["messages"]
     assert len(last) == 1 + 2 * 14 + 1
@@ -353,17 +348,4 @@ async def test_many_turns_keep_a_growing_history_in_order(
         "answer 2",
     ]
     assert last[-1]["content"] == "question 14"
-    assert len(await session.history()) == 30
-
-
-async def test_unknown_tool_name_is_rejected_before_any_request_is_sent(
-    tmp_path: Path, scripted: Scripted
-) -> None:
-    provider = scripted(text_reply("never sent"))
-    session = await open_session(tmp_path, provider)
-
-    with pytest.raises(NotAllowedError, match="Unknown tool 'nope'"):
-        await session.send_turn("hi", offered_tool_names=["nope"])
-
-    assert provider.requests == []
-    assert await session.history() == []
+    assert len(await session.messages()) == 30

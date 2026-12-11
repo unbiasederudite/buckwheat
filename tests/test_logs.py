@@ -14,6 +14,7 @@ import pytest
 from buckwheat.logs import (
     JsonFormatter,
     TextFormatter,
+    bind_session,
     bind_turn,
     current_turn_fields,
     milliseconds_since,
@@ -196,7 +197,7 @@ def test_a_field_of_another_library_that_json_cannot_hold_does_not_lose_the_entr
 
 
 def test_the_turn_fields_are_those_of_the_turn_being_run_and_none_outside_one() -> None:
-    with bind_turn("s1", "t1", "helper"):
+    with bind_session("s1"), bind_turn("t1", "helper"):
         inside = current_turn_fields()
     outside = current_turn_fields()
 
@@ -204,8 +205,20 @@ def test_the_turn_fields_are_those_of_the_turn_being_run_and_none_outside_one() 
     assert outside == {}
 
 
+def test_each_binding_adds_its_own_fields_and_takes_them_back() -> None:
+    with bind_turn("t1", "helper"):
+        turn_only = current_turn_fields()
+    with bind_session("s1"):
+        with bind_turn("t1", "helper"):
+            pass
+        after_the_turn = current_turn_fields()
+
+    assert turn_only == {"turn_id": "t1", "agent_name": "helper"}
+    assert after_the_turn == {"session_id": "s1"}
+
+
 def test_changing_the_fields_given_out_does_not_change_the_turns_own() -> None:
-    with bind_turn("s1", "t1", "helper"):
+    with bind_session("s1"), bind_turn("t1", "helper"):
         current_turn_fields()["turn_id"] = "changed"
 
         assert current_turn_fields()["turn_id"] == "t1"
@@ -213,7 +226,7 @@ def test_changing_the_fields_given_out_does_not_change_the_turns_own() -> None:
 
 def test_the_turn_reaches_a_worker_thread_that_copies_the_context() -> None:
     seen: list[dict[str, str]] = []
-    with bind_turn("s1", "t1", "helper"):
+    with bind_session("s1"), bind_turn("t1", "helper"):
         context = contextvars.copy_context()
     worker = threading.Thread(
         target=context.run, args=(lambda: seen.append(current_turn_fields()),)
@@ -237,7 +250,7 @@ def test_the_package_prints_nothing_of_its_own_not_even_a_warning(
 
 LOG_METHODS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 # The events made outside a Turn: they have no Turn fields to carry.
-OUTSIDE_A_TURN = {"startup", "session_created"}
+OUTSIDE_A_TURN = {"startup", "session_created", "session_deleted"}
 
 
 def logger_calls() -> list[tuple[str, str, ast.Dict]]:
@@ -291,7 +304,7 @@ def test_no_event_field_of_ours_clashes_with_an_attribute_of_a_log_record() -> N
         if isinstance(key, ast.Constant)
     }
 
-    assert len(fields) > 15  # the scan really found the events
+    assert len(fields) > 14  # the scan really found the events
     assert fields & reserved == set()
 
 

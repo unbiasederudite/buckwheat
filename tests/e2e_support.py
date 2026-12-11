@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from buckwheat.bootstrap import build_harness
-from buckwheat.config import load_config
+from buckwheat.config import Config, load_config
 from buckwheat.harness import Harness
 from buckwheat.logs import JsonFormatter
-from buckwheat.session import Session
+from fakes import AgentSession, start_session
 from scripted_provider import ScriptedProvider
 
 TOOLS = {
@@ -47,9 +47,9 @@ def tool_agent(
     return {
         "type": "langgraph",
         "instructions": "Use the tools when they help.",
-        "model_name": "small",
+        "model": "small",
         "model_params": model_params or {},
-        "tool_names": tool_names,
+        "tools": tool_names,
         "entrypoint": entrypoint,
     }
 
@@ -59,7 +59,7 @@ def make_config(
     *,
     params: dict[str, Any] | None = None,
     agents: dict[str, Any] | None = None,
-    compaction: dict[str, Any] | None = None,
+    compactor: dict[str, Any] | None = None,
     context_window: int | None = None,
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
@@ -71,13 +71,13 @@ def make_config(
         "plain": {
             "type": "langgraph",
             "instructions": "Answer briefly.",
-            "model_name": "small",
+            "model": "small",
             "entrypoint": SINGLE,
         },
     }
     window = {} if context_window is None else {"context_window": context_window}
     config: dict[str, Any] = {
-        "memory": {"type": "in_memory"},
+        "session_store": {"type": "in_memory"},
         "models": {
             "small": {
                 "litellm_model_id": "openai/gpt-4o-mini",
@@ -91,22 +91,37 @@ def make_config(
             },
         },
         "tools": {
-            name: {"type": "python", "path": path, **(tool_fields or {}).get(name, {})}
+            name: {"type": "python", "function": path, **(tool_fields or {}).get(name, {})}
             for name, path in TOOLS.items()
         },
         "agents": agents or default_agents,
     }
-    if compaction is not None:
-        config["compaction"] = compaction
+    if compactor is not None:
+        config["agents"] = {
+            name: {**entry, "compactor": compactor} for name, entry in config["agents"].items()
+        }
     return {**config, **(limits or {})}
 
 
-def harness_from_config(tmp_path: Path, config: dict[str, Any]) -> Harness:
-    """Write the config to a file and build the Harness from it, as an application would."""
+def load_from_file(tmp_path: Path, config: dict[str, Any]) -> Config:
+    """Write the config to a file and load it, as an application would."""
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
-    loaded = load_config(path)
-    return build_harness(loaded)
+    return load_config(path)
+
+
+def build_from_file(tmp_path: Path, config: dict[str, Any]) -> tuple[Harness, Config]:
+    """Write the config to a file, load it and build the Harness from it, as an application does."""
+    loaded = load_from_file(tmp_path, config)
+    return build_harness(loaded), loaded
+
+
+async def session_from_config(
+    tmp_path: Path, config: dict[str, Any], agent_name: str = "assistant"
+) -> AgentSession:
+    """Build the Harness from a config file and create a Session of the named Agent."""
+    loaded = load_from_file(tmp_path, config)
+    return await start_session(build_harness(loaded), loaded.agents[agent_name])
 
 
 async def wait_until(condition: Callable[[], bool]) -> None:
@@ -123,19 +138,19 @@ async def open_session(
     *,
     params: dict[str, Any] | None = None,
     agents: dict[str, Any] | None = None,
-    compaction: dict[str, Any] | None = None,
+    compactor: dict[str, Any] | None = None,
     context_window: int | None = None,
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
-) -> Session:
+) -> AgentSession:
     """Create a Session of the named Agent in a harness built from a config for the provider."""
     config = make_config(
         provider,
         params=params,
         agents=agents,
-        compaction=compaction,
+        compactor=compactor,
         context_window=context_window,
         limits=limits,
         tool_fields=tool_fields,
     )
-    return await harness_from_config(tmp_path, config).create_session(agent_name)
+    return await session_from_config(tmp_path, config, agent_name)

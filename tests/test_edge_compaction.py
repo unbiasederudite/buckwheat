@@ -6,15 +6,16 @@ from typing import Any
 
 import pytest
 
-from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS
+from buckwheat.bootstrap import build_harness
+from buckwheat.config import Config
+from e2e_support import TOOL_LOOP, load_from_file, make_config, tool_agent
+from fakes import SUMMARY_INSTRUCTIONS, AgentSession, start_session
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 Scripted = Callable[..., ScriptedProvider]
-COMPACTION = {
+COMPACTOR = {
     "type": "summarize",
-    "model_name": "small",
+    "model": "small",
     "instructions": SUMMARY_INSTRUCTIONS,
     "threshold": 0.8,
     "keep_recent_turns": 1,
@@ -27,16 +28,18 @@ def summarizer_requests(provider: ScriptedProvider) -> list[dict[str, Any]]:
 
 async def session_with_windows(
     tmp_path: Path, provider: ScriptedProvider, small: int, large: int, **config: object
-) -> Session:
+) -> tuple[AgentSession, Config]:
     full = make_config(
         provider,
         agents={"assistant": tool_agent(["repeat", "sleep_async"], TOOL_LOOP)},
-        compaction=COMPACTION,
+        compactor=COMPACTOR,
         **config,  # type: ignore[arg-type]
     )
     full["models"]["small"]["context_window"] = small
     full["models"]["large"]["context_window"] = large
-    return await harness_from_config(tmp_path, full).create_session("assistant")
+    loaded = load_from_file(tmp_path, full)
+    session = await start_session(build_harness(loaded), loaded.agents["assistant"])
+    return session, loaded
 
 
 async def test_the_window_of_the_model_the_turn_asks_for_decides_when_to_compact(
@@ -48,16 +51,19 @@ async def test_the_window_of_the_model_the_turn_asks_for_decides_when_to_compact
         text_reply("SUMMARY"),
         text_reply("a3"),
     )
-    session = await session_with_windows(tmp_path, provider, small=500, large=1000)
-    await session.send_turn("one", requested_model_name="large")
-    await session.send_turn("two", requested_model_name="large")
+    session, config = await session_with_windows(tmp_path, provider, small=500, large=1000)
+    large, small = config.models["large"], config.models["small"]
+    await session.run_turn("one", model=large)
+    await session.run_turn("two", model=large)
     assert summarizer_requests(provider) == []  # 703 tokens fit 80% of a 1000 window
 
-    await session.send_turn("three", requested_model_name="small")  # but not of a 500 window
+    await session.run_turn("three", model=small)  # but not of a 500 window
 
     assert len(summarizer_requests(provider)) == 1
-    [first, *_] = await session.history()
-    assert first.text == "<conversation_summary>\nSUMMARY\n</conversation_summary>"
+    compaction = (await session._stored_session.get_conversation()).compaction
+    assert compaction is not None
+    assert compaction.summary is not None
+    assert compaction.summary.text == "<conversation_summary>\nSUMMARY\n</conversation_summary>"
 
 
 async def test_a_larger_window_does_not_compact_what_a_smaller_one_would(
@@ -68,9 +74,9 @@ async def test_a_larger_window_does_not_compact_what_a_smaller_one_would(
         text_reply("a2", prompt_tokens=700),
         text_reply("a3"),
     )
-    session = await session_with_windows(tmp_path, provider, small=500, large=1000)
+    session, config = await session_with_windows(tmp_path, provider, small=500, large=1000)
     for text in ("one", "two", "three"):
-        await session.send_turn(text, requested_model_name="large")
+        await session.run_turn(text, model=config.models["large"])
 
     assert summarizer_requests(provider) == []
 
@@ -88,17 +94,17 @@ async def test_the_summarizer_is_shown_capped_and_timed_out_tool_results_as_they
         text_reply("SUMMARY"),
         text_reply("Third."),
     )
-    session = await session_with_windows(
+    session, _ = await session_with_windows(
         tmp_path,
         provider,
         small=60,
         large=60,
         tool_fields={"repeat": {"max_result_chars": 10}, "sleep_async": {"timeout": 0.1}},
     )
-    await session.send_turn("Run both")
-    await session.send_turn("Again")
+    await session.run_turn("Run both")
+    await session.run_turn("Again")
 
-    await session.send_turn("Third")
+    await session.run_turn("Third")
 
     [request] = summarizer_requests(provider)
     transcript = request["messages"][1]["content"]
@@ -118,11 +124,11 @@ async def test_failed_turns_do_not_count_as_turns_to_keep_or_to_summarize(
         text_reply("half", finish="length", prompt_tokens=700),
         text_reply("a3", prompt_tokens=700),
     )
-    session = await session_with_windows(tmp_path, provider, small=500, large=500)
-    await session.send_turn("one")
+    session, _ = await session_with_windows(tmp_path, provider, small=500, large=500)
+    await session.run_turn("one")
     with pytest.raises(Exception, match="cut off"):
-        await session.send_turn("two")
+        await session.run_turn("two")
 
-    await session.send_turn("three")  # one finished Turn only: nothing old enough to summarize
+    await session.run_turn("three")  # one finished Turn only: nothing old enough to summarize
 
     assert summarizer_requests(provider) == []

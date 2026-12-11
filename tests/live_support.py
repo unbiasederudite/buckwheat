@@ -7,9 +7,10 @@ from typing import Any
 import pytest
 
 from buckwheat.messages import ToolCallPart, ToolResultPart
-from buckwheat.session import Session
+from buckwheat.model import Model
 from buckwheat.turn import Turn
-from e2e_support import SINGLE, TOOL_LOOP, TOOLS, harness_from_config, tool_agent
+from e2e_support import SINGLE, TOOL_LOOP, TOOLS, session_from_config, tool_agent
+from fakes import AgentSession
 
 LIVE = [
     pytest.mark.live,
@@ -25,7 +26,7 @@ def live_config(
     *,
     agents: dict[str, Any] | None = None,
     tools: dict[str, Any] | None = None,
-    compaction: dict[str, Any] | None = None,
+    compactor: dict[str, Any] | None = None,
     context_window: int | None = None,
     limits: dict[str, Any] | None = None,
     tool_fields: dict[str, dict[str, Any]] | None = None,
@@ -41,7 +42,7 @@ def live_config(
         "plain": {
             "type": "langgraph",
             "instructions": "Answer in one short sentence.",
-            "model_name": "small",
+            "model": "small",
             "model_params": PARAMS,
             "entrypoint": SINGLE,
         },
@@ -49,7 +50,7 @@ def live_config(
     window = {} if context_window is None else {"context_window": context_window}
     fields = {**window, **(model_fields or {})}
     config: dict[str, Any] = {
-        "memory": {"type": "in_memory"},
+        "session_store": {"type": "in_memory"},
         "models": {
             "small": {"litellm_model_id": "openai/gpt-4o-mini", **fields},
             "large": {"litellm_model_id": "openai/gpt-4o", **fields},
@@ -62,24 +63,28 @@ def live_config(
         "tools": tools
         if tools is not None
         else {
-            name: {"type": "python", "path": path, **(tool_fields or {}).get(name, {})}
+            name: {"type": "python", "function": path, **(tool_fields or {}).get(name, {})}
             for name, path in TOOLS.items()
         },
         "agents": agents or default_agents,
         **(limits or {}),
     }
-    if compaction is not None:
-        config["compaction"] = compaction
+    if compactor is not None:
+        config["agents"] = {
+            name: {**entry, "compactor": compactor} for name, entry in config["agents"].items()
+        }
     return config
 
 
 def example_config(**changes: Any) -> dict[str, Any]:
     """Make a config in the shape of the quick start's `config.json`, with every limit set."""
+    compactor = changes.pop("compactor", None)  # It belongs to the Agent.
     config = live_config(
+        compactor=compactor,
         tools={
             "current_time": {
                 "type": "python",
-                "path": "examples.quick_start.tools:current_time",
+                "function": "examples.quick_start.tools:current_time",
                 "max_result_chars": 2000,
             }
         },
@@ -87,9 +92,9 @@ def example_config(**changes: Any) -> dict[str, Any]:
             "assistant": {
                 "type": "langgraph",
                 "instructions": "Follow the user's instructions exactly. Be brief.",
-                "model_name": "small",
+                "model": "small",
                 "model_params": {"temperature": 0, "max_tokens": 150},
-                "tool_names": ["current_time"],
+                "tools": ["current_time"],
                 "max_model_calls": 6,
                 "entrypoint": TOOL_LOOP,
             }
@@ -100,16 +105,21 @@ def example_config(**changes: Any) -> dict[str, Any]:
     return {**config, **changes}
 
 
+def named_model(name: str) -> Model:
+    """Make a Model of the config made by `live_config`."""
+    return Model.model_validate(live_config()["models"][name])
+
+
 async def open_config_session(
     tmp_path: Path, data: dict[str, Any], agent_name: str = "assistant"
-) -> Session:
+) -> AgentSession:
     """Write the config to a file, build the Harness from it and create a Session."""
-    return await harness_from_config(tmp_path, data).create_session(agent_name)
+    return await session_from_config(tmp_path, data, agent_name)
 
 
 async def open_live_session(
     tmp_path: Path, agent_name: str = "assistant", **config_fields: Any
-) -> Session:
+) -> AgentSession:
     """Create a Session of a config made by `live_config`."""
     return await open_config_session(tmp_path, live_config(**config_fields), agent_name)
 

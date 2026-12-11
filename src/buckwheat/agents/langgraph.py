@@ -1,7 +1,7 @@
 """The `langgraph` Agent plugin."""
 
 import inspect
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, override
 from uuid import uuid4
 
@@ -37,10 +37,13 @@ from buckwheat.exceptions import (
     describe_error,
 )
 from buckwheat.ledger import SpendLedger
-from buckwheat.loader import load_function
+from buckwheat.loader import name_function, resolve_function
 from buckwheat.messages import Message, Part, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import Model
 from buckwheat.tools.base import Tool
+
+# LangChain keeps these for itself: a tool may never get their values.
+_RESERVED_NAMES = frozenset({"config", "run_manager", "runtime", "self"})
 
 
 class ModelChat(BaseChatModel):
@@ -148,27 +151,31 @@ class ModelChat(BaseChatModel):
         return " ".join([self.instructions, *system]), history
 
 
-@Agent.register_plugin("langgraph")
+@Agent.registry.register("langgraph")
 class LangGraphAgent(Agent):
     """An Agent that runs a LangGraph graph."""
 
-    entrypoint: str
-    """The function that builds the graph, as `module:function`."""
+    entrypoint: str | Callable[..., Any]
+    """The function that builds the graph, or its path as `module:function`."""
 
     @override
     def check_setup(self) -> None:
-        """Check that the entrypoint can be used.
+        """Check that the entrypoint and the Tools can be used.
 
         Raises:
-            ConfigError: If the entrypoint cannot be loaded or called.
+            ConfigError: If the entrypoint cannot be loaded or called, or a Tool has a parameter
+                with a reserved name.
         """
-        build_graph = load_function(self.entrypoint, "entrypoint")
+        if (problem := _find_reserved_parameter(self.tools)) is not None:
+            msg = f"Invalid 'tools': {problem}"
+            raise ConfigError(msg)
+        build_graph = resolve_function(self.entrypoint, "entrypoint")
         try:
             arguments = {"tools": None} if _takes_tools(build_graph) else {}
             inspect.signature(build_graph).bind(None, **arguments)
         except (TypeError, ValueError) as error:
             msg = (
-                f"Invalid 'entrypoint': {self.entrypoint!r} cannot be called "
+                f"Invalid 'entrypoint': {name_function(self.entrypoint)!r} cannot be called "
                 f"(Caused by {describe_error(error, show_message=True)})"
             )
             raise ConfigError(msg) from error
@@ -182,17 +189,20 @@ class LangGraphAgent(Agent):
         *,
         spend_ledger: SpendLedger,
     ) -> list[Message]:
+        if (problem := _find_reserved_parameter(tools.values())) is not None:
+            msg = f"Cannot run agent: {problem}"
+            raise AgentFailedError(msg)
         chat = ModelChat(
             model=model,
             instructions=self.instructions,
             spend_ledger=spend_ledger,
             tools=dict(tools),
         )
-        build_graph = load_function(self.entrypoint, "entrypoint")
+        build_graph = resolve_function(self.entrypoint, "entrypoint")
         try:
             if _takes_tools(build_graph):
                 graph = build_graph(
-                    chat, tools=[_to_langchain_tool(*item) for item in tools.items()]
+                    chat, tools=[_to_langchain_tool(tool) for tool in tools.values()]
                 )
             else:
                 graph = build_graph(chat)
@@ -214,7 +224,15 @@ class LangGraphAgent(Agent):
         if not any(isinstance(message, AIMessage) for message in added):
             msg = "Cannot run graph: it added no AI message"
             raise AgentFailedError(msg)
-        return _kept(added)
+        return [_from_langchain(message) for message in added]
+
+
+def _find_reserved_parameter(tools: Iterable[Tool]) -> str | None:
+    for tool in tools:
+        for parameter_name in tool.input_schema.get("properties", {}):
+            if parameter_name in _RESERVED_NAMES:
+                return f"parameter {parameter_name!r} of tool {tool.name!r} has a reserved name"
+    return None
 
 
 def _takes_tools(build_graph: Callable[..., Any]) -> bool:
@@ -227,7 +245,7 @@ def _graph_failed(error: Exception) -> AgentFailedError:
 
 
 def _to_result(message: Message) -> ChatResult:
-    ai_message = AIMessage(content=message.text, tool_calls=_tool_calls(message))
+    ai_message = AIMessage(content=message.text, tool_calls=_tool_calls(message), id=message.id)
     return ChatResult(generations=[ChatGeneration(message=ai_message)])
 
 
@@ -239,27 +257,15 @@ def _added(state: dict[str, Any], input_ids: set[str | None]) -> list[AIMessage 
     ]
 
 
-def _kept(added: list[AIMessage | ToolMessage]) -> list[Message]:
-    last_ai = next((message for message in reversed(added) if isinstance(message, AIMessage)), None)
-    kept = [
-        message
-        for message in added
-        if message is last_ai
-        or isinstance(message, ToolMessage)
-        or (isinstance(message, AIMessage) and message.tool_calls)
-    ]
-    return [_from_langchain(message) for message in kept]
-
-
-def _to_langchain_tool(tool_name: str, tool: Tool) -> StructuredTool:
+def _to_langchain_tool(tool: Tool) -> StructuredTool:
     async def run(**arguments: Any) -> str:
         try:
-            return await tool.call(tool_name, arguments)
+            return await tool.call(arguments)
         except ToolFailedError as error:
             raise ToolException(describe_error(error)) from error
 
     return StructuredTool(
-        name=tool_name,
+        name=tool.name,
         description=tool.description,
         args_schema=tool.input_schema,
         coroutine=run,
@@ -308,4 +314,6 @@ def _from_langchain(message: BaseMessage) -> Message:
         for call in message.tool_calls
     ]
     parts: list[Part] = [TextPart(text=message.text)] if message.text or not calls else []
-    return Message(role="assistant", parts=[*parts, *calls])
+    # A graph whose state doesn't add ids can return a message without one.
+    message_id = message.id or uuid4().hex
+    return Message(id=message_id, role="assistant", parts=[*parts, *calls])

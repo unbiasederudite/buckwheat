@@ -18,8 +18,8 @@ flowchart TD
         App["Your app code<br/>[Component: Python]<br/>Starts conversations"]
         Harness["Harness<br/>[Component: Python]<br/>Creates and gets Sessions"]
         Session["Session<br/>[Component: Python]<br/>Runs one conversation"]
-        Memory["Memory<br/>[Component: Python plugin family]<br/>Stores Turns"]
-        Compaction["Compaction<br/>[Component: Python plugin family]<br/>Shortens history"]
+        SessionStore["SessionStore<br/>[Component: Python plugin family]<br/>Stores conversations"]
+        Compactor["Compactor<br/>[Component: Python plugin family]<br/>Shortens conversations"]
         Agent["Agent<br/>[Component: Python plugin family]<br/>Produces the response"]
         Tool["Tool<br/>[Component: Python plugin family]<br/>Does work a model asks for"]
         Model["Model<br/>[Component: Python]<br/>Calls a language model"]
@@ -30,14 +30,14 @@ flowchart TD
     App -->|"creates and gets Sessions with"| Harness
     App -->|"sends messages to"| Session
     Harness -->|"creates"| Session
-    Harness -->|"creates and looks up Sessions in"| Memory
-    Session -->|"reads and writes Turns in"| Memory
-    Session -.->|"shortens history with"| Compaction
+    Harness -->|"creates and looks up Sessions in"| SessionStore
+    Session -->|"reads and writes the conversation in"| SessionStore
+    Session -.->|"shortens the conversation with the Agent's"| Compactor
     Session -->|"runs"| Agent
     Session -->|"reads spend from"| SpendLedger
     Agent -->|"can call"| Model
     Agent -->|"can call"| Tool
-    Compaction -.->|"can call"| Model
+    Compactor -.->|"can call"| Model
     Model -->|"records spend in"| SpendLedger
     Model -->|"sends requests to<br/>[HTTP(S) for most providers, through LiteLLM]"| Provider
 ```
@@ -54,13 +54,13 @@ title: Dynamic diagram for one Turn in your application
 ---
 sequenceDiagram
     accTitle: Dynamic diagram for one Turn in your application
-    accDescr: How a Session compacts history if needed, runs the Agent and saves the Turn with its spend.
+    accDescr: How a Session compacts the conversation if needed, runs the Agent and saves the Turn with its spend.
     autonumber
 
     participant App as Your app code
     participant Session
-    participant Memory
-    participant Compaction
+    participant SessionStore
+    participant Compactor
     participant Agent
     participant Model
     participant Tool
@@ -69,21 +69,21 @@ sequenceDiagram
 
     App->>Session: send a message
     Session->>Session: check the request
-    Session->>Memory: claim Session and read its Turns
-    Memory-->>Session: Turns
-    opt Compaction is configured and says it is needed
-        Session->>Compaction: shorten history
-        opt Compaction calls Model
-            Compaction->>Model: call
+    Session->>SessionStore: claim Session and read its conversation
+    SessionStore-->>Session: conversation
+    opt Compactor is configured and says it is needed
+        Session->>Compactor: shorten conversation
+        opt Compactor calls Model
+            Compactor->>Model: call
             Model->>Provider: send a request
             Provider-->>Model: reply
             Model->>SpendLedger: record spend
-            Model-->>Compaction: reply
+            Model-->>Compactor: reply
         end
-        Compaction-->>Session: new list of Turns
-        Session->>Memory: replace all Turns
+        Compactor-->>Session: shorter conversation with a compaction
+        Session->>SessionStore: replace the conversation
     end
-    Session->>Agent: run with history, Model and Tools
+    Session->>Agent: run with messages, Model and Tools
     loop any number of times, as Agent decides
         opt Agent calls Model
             Agent->>Model: call
@@ -100,7 +100,7 @@ sequenceDiagram
     Agent-->>Session: new messages
     Session->>SpendLedger: read spend
     SpendLedger-->>Session: spend
-    Session->>Memory: save Turn with its spend, then release Session
+    Session->>SessionStore: save Turn with its spend, then release Session
     Session-->>App: completed Turn
 ```
 
@@ -112,14 +112,14 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 |---|---|
 | `__init__.py` | Public API |
 | `config.py`, `bootstrap.py` | Configuration and startup |
-| `harness.py`, `session.py` | Sessions and request rules |
-| `turn_runner.py`, `turn_saver.py`, `compactor.py` | Running, storing and compacting a Turn |
-| `agents/`, `tools/`, `memory/`, `compaction/` | Plugin families: contract in `base.py`, built-ins beside it |
-| `plugin.py`, `loader.py` | Class selection and code loading |
+| `harness.py` | Creating, getting and deleting Sessions |
+| `session/` | The Session and its request rules; running, saving and compacting a Turn |
+| `agents/`, `tools/`, `session_stores/`, `compactors/` | Plugin families: contract in `base.py`, built-ins beside it |
+| `plugin.py`, `registry.py`, `loader.py` | Plugin base, class selection by `type`, code loading |
 | `model.py` | Model calls |
-| `messages.py`, `turn.py` | History |
-| `ledger.py`, `spend.py`, `usage.py`, `cost.py` | Spend |
+| `messages.py`, `turn.py`, `conversation.py` | Conversation |
+| `ledger.py`, `spend.py` | Spend |
 | `exceptions.py`, `logs.py` | Errors and logging |
-| `strict.py` | Base for the library's Pydantic models |
+| `strict.py`, `names.py` | Base for the library's Pydantic models; check of repeated names |
 
 Rules for changing the code are in the [conventions](conventions.md).

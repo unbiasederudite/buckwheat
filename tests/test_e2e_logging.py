@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 
 from buckwheat.logs import TextFormatter
-from e2e_support import harness_from_config, make_config, print_logs, tool_agent
+from e2e_support import (
+    make_config,
+    print_logs,
+    session_from_config,
+    tool_agent,
+)
 from log_support import (
     ANSWER,
     ARGUMENT,
@@ -89,15 +94,15 @@ async def test_model_calls_made_from_worker_threads_carry_the_turn_ids(
             "assistant": {
                 "type": "langgraph",
                 "instructions": "Answer briefly.",
-                "model_name": "small",
+                "model": "small",
                 "entrypoint": "sample_graphs:build_parallel_sync",
             }
         }
         config = make_config(server, agents=agents)
         print_logs()
-        session = await harness_from_config(tmp_path, config).create_session("assistant")
+        session = await session_from_config(tmp_path, config, "assistant")
 
-        await session.send_turn("go")
+        await session.run_turn("go")
     finally:
         server.close()
 
@@ -115,13 +120,13 @@ async def test_the_text_format_logs_the_same_events_as_readable_lines(
 ) -> None:
     config = make_config(serve(respond), agents={"assistant": tool_agent(["repeat"])})
     print_logs("INFO", TextFormatter())
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
+    session = await session_from_config(tmp_path, config, "assistant")
 
-    await session.send_turn("please use the tool")
+    await session.run_turn("please use the tool")
 
     lines = capsys.readouterr().err.splitlines()
     finished = next(line for line in lines if " turn_finished " in line)
-    assert " INFO buckwheat.turn_saver turn_finished " in finished
+    assert " INFO buckwheat.session.turn_runner turn_finished " in finished
     assert 'status="completed"' in finished
     assert not any(" model_call_finished " in line for line in lines)  # DEBUG is below INFO
 
@@ -139,11 +144,11 @@ async def test_the_log_of_a_tool_call_names_the_tool_as_the_config_lists_it(
     server = ScriptedProvider([], responder=call_the_copy).start()
     try:
         config = make_config(server, agents={"assistant": tool_agent(["my_copy"])})
-        config["tools"]["my_copy"] = {"type": "python", "path": "tool_samples:repeat"}
+        config["tools"]["my_copy"] = {"type": "python", "function": "tool_samples:repeat"}
         print_logs()
-        session = await harness_from_config(tmp_path, config).create_session("assistant")
+        session = await session_from_config(tmp_path, config, "assistant")
 
-        await session.send_turn("go")
+        await session.run_turn("go")
     finally:
         server.close()
 

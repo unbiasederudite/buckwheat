@@ -23,7 +23,7 @@ def test_a_tool_has_no_limit_unless_it_is_given_one() -> None:
 async def test_a_result_over_the_limit_is_cut() -> None:
     tool = python_tool("repeat", max_result_chars=6)
 
-    result = await tool.call("tool", {"text": "ab", "times": 10})
+    result = await tool.call({"text": "ab", "times": 10})
 
     assert result.startswith("ababab\n[truncated: showing 6 of 20 characters")
 
@@ -31,11 +31,11 @@ async def test_a_result_over_the_limit_is_cut() -> None:
 async def test_a_result_at_the_limit_is_unchanged() -> None:
     tool = python_tool("repeat", max_result_chars=6)
 
-    assert await tool.call("tool", {"text": "ab", "times": 3}) == "ababab"
+    assert await tool.call({"text": "ab", "times": 3}) == "ababab"
 
 
 async def test_a_tool_without_a_limit_returns_any_size() -> None:
-    result = await python_tool("repeat").call("tool", {"text": "ab", "times": 10_000})
+    result = await python_tool("repeat").call({"text": "ab", "times": 10_000})
 
     assert len(result) == 20_000
 
@@ -43,7 +43,7 @@ async def test_a_tool_without_a_limit_returns_any_size() -> None:
 async def test_a_result_that_is_not_text_is_cut_after_it_is_turned_into_text() -> None:
     tool = python_tool("as_dict", max_result_chars=3)
 
-    result = await tool.call("tool", {})
+    result = await tool.call({})
 
     assert result.startswith('{"s')
     assert "[truncated: showing 3 of " in result
@@ -53,7 +53,7 @@ async def test_a_failure_is_not_cut() -> None:
     tool = python_tool("add", max_result_chars=3)
 
     with pytest.raises(ToolFailedError, match="invalid arguments"):
-        await tool.call("tool", {"a": "x"})
+        await tool.call({"a": "x"})
 
 
 def test_a_limit_below_one_is_rejected() -> None:

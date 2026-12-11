@@ -9,7 +9,12 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from e2e_support import harness_from_config, make_config, print_logs, tool_agent
+from e2e_support import (
+    make_config,
+    print_logs,
+    session_from_config,
+    tool_agent,
+)
 from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
@@ -20,8 +25,9 @@ TURN_FIELDS = {"session_id", "turn_id", "agent_name"}
 # event, with " failed" if its failure has other fields:
 # (levels it may have, the fields it always has beside HEAD and the ids)
 SCHEMA: dict[str, tuple[set[str], set[str]]] = {
-    "startup": ({"info"}, {"agent_names", "model_names", "tool_names", "compaction", "memory"}),
-    "session_created": ({"info"}, {"session_id", "agent_name"}),
+    "startup": ({"info"}, {"agent_names", "model_names", "tool_names", "session_store"}),
+    "session_created": ({"info"}, {"session_id"}),
+    "session_deleted": ({"info"}, {"session_id"}),
     "turn_finished": (
         {"info", "warning"},
         {
@@ -31,9 +37,12 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
             "duration_ms",
             "input_tokens",
             "output_tokens",
+            "reasoning_tokens",
             "cost_usd",
         },
     ),
+    "turn_saved": ({"debug", "info"}, {"status", "duration_ms"}),
+    "turn_saved failed": ({"warning"}, {"status", "duration_ms"}),
     "model_call_finished": (
         {"debug"},
         {
@@ -42,6 +51,7 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
             "answered_model_id",
             "input_tokens",
             "output_tokens",
+            "reasoning_tokens",
             "cost_usd",
             "duration_ms",
             "finish_reason",
@@ -103,22 +113,22 @@ async def run_scenario(
     tmp_path: Path, provider: ScriptedProvider, capsys: pytest.CaptureFixture[str]
 ) -> list[dict[str, Any]]:
     agent = {**tool_agent(["repeat", "leaks_secret"]), "instructions": INSTRUCTIONS}
-    compaction = {
+    compactor = {
         "type": "summarize",
-        "model_name": "small",
+        "model": "small",
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": 0.8,
         "keep_recent_turns": 1,
     }
-    config = make_config(provider, agents={"assistant": agent}, compaction=compaction)
+    config = make_config(provider, agents={"assistant": agent}, compactor=compactor)
     config["models"]["small"]["context_window"] = 60
     print_logs()
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
+    session = await session_from_config(tmp_path, config, "assistant")
 
-    await session.send_turn(f"{USER} please use the tool")
-    await session.send_turn("reveal the secret")
+    await session.run_turn(f"{USER} please use the tool")
+    await session.run_turn("reveal the secret")
     with pytest.raises(TurnFailedError):
-        await session.send_turn("explode now")
+        await session.run_turn("explode now")
 
     lines = capsys.readouterr().err.splitlines()
     return [json.loads(line) for line in lines if line.startswith("{")]
@@ -147,9 +157,9 @@ def events_of(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines if line.startswith("{")]
 
 
-async def stored_error(session: Any) -> str:
-    turns = await session._memory.list_turns(session.session_id)
-    return " ".join(turn.error_message or "" for turn in turns)
+async def stored_turns(session: Any) -> str:
+    turns = (await session._stored_session.get_conversation()).turns
+    return " ".join(turn.model_dump_json() for turn in turns)
 
 
 def model_input(server: ScriptedProvider) -> str:
@@ -163,26 +173,26 @@ async def summarizer_fails(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
         return text_reply("ok", prompt_tokens=50, completion_tokens=3)
 
     server = serve(respond)
-    compaction = {
+    compactor = {
         "type": "summarize",
-        "model_name": "small",
+        "model": "small",
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": 0.8,
         "keep_recent_turns": 1,
     }
-    config = make_config(server, compaction=compaction)
+    config = make_config(server, compactor=compactor)
     config["models"]["small"]["context_window"] = 60
     print_logs()
-    session = await harness_from_config(tmp_path, config).create_session("plain")
-    await session.send_turn("one")
-    await session.send_turn("two")
+    session = await session_from_config(tmp_path, config, "plain")
+    await session.run_turn("one")
+    await session.run_turn("two")
     capsys.readouterr()
     with pytest.raises(TurnFailedError) as caught:
-        await session.send_turn("three")
+        await session.run_turn("three")
     return Outcome(
         SUMMARY_SECRET,
         str(caught.value),
-        await stored_error(session),
+        await stored_turns(session),
         model_input(server),
         events_of(capsys),
     )

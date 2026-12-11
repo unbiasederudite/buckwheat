@@ -5,25 +5,46 @@ import inspect
 from collections.abc import Callable, Mapping
 from typing import Any, get_type_hints, override
 
-from pydantic import BaseModel, PydanticSchemaGenerationError, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    Field,
+    PydanticSchemaGenerationError,
+    ValidationError,
+    create_model,
+    model_validator,
+)
 from pydantic.errors import PydanticInvalidForJsonSchema
 from pydantic_core import to_json
 
 from buckwheat.exceptions import ConfigError, ToolFailedError, describe_error
-from buckwheat.loader import load_function
+from buckwheat.loader import name_function, resolve_function
 from buckwheat.strict import StrictModel
 from buckwheat.tools.base import Tool
 
-# LangChain keeps these for itself: through an agent, a function may never get their values.
-_FRAMEWORK_NAMES = frozenset({"config", "run_manager", "runtime", "self"})
 
-
-@Tool.register_plugin("python")
+@Tool.registry.register("python")
 class PythonTool(Tool):
     """A Tool that runs a Python function."""
 
-    path: str
-    """The Python function, as `module:function`."""
+    function: str | Callable[..., Any]
+    """The Python function, or its path as `module:function`."""
+
+    name: str = Field(default="", min_length=1, validate_default=True)
+    """The name a model calls the Tool by; the name of the function if not set."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_after_function(cls, data: Any) -> Any:
+        # A Tool without a name is named after its function.
+        if not isinstance(data, dict) or "name" in data:
+            return data
+        function = data.get("function")
+        function_name = (
+            function.rpartition(":")[2]
+            if isinstance(function, str)
+            else getattr(function, "__name__", None)
+        )
+        return data if function_name is None else {**data, "name": function_name}
 
     @property
     @override
@@ -45,7 +66,7 @@ class PythonTool(Tool):
         """
         self._build_schema()
         if not self.description:
-            msg = f"Invalid 'path': {self.path!r} has no docstring"
+            msg = f"Invalid 'function': {name_function(self.function)!r} has no docstring"
             raise ConfigError(msg)
 
     @override
@@ -75,9 +96,9 @@ class PythonTool(Tool):
             raise ToolFailedError(msg) from error
 
     def _load_function(self) -> Callable[..., Any]:
-        function = load_function(self.path, "path")
+        function = resolve_function(self.function, "function")
         if not inspect.isroutine(function):
-            msg = f"Invalid 'path': {self.path!r} must be a function"
+            msg = f"Invalid 'function': {name_function(self.function)!r} must be a function"
             raise ConfigError(msg)
         return function
 
@@ -86,7 +107,8 @@ class PythonTool(Tool):
             return self._build_arguments_model().model_json_schema()
         except PydanticInvalidForJsonSchema as error:
             msg = (
-                f"Invalid 'path': {self.path!r} has a parameter with no JSON schema "
+                f"Invalid 'function': {name_function(self.function)!r} "
+                "has a parameter with no JSON schema "
                 f"(Caused by {describe_error(error, show_message=True)})"
             )
             raise ConfigError(msg) from error
@@ -98,24 +120,21 @@ class PythonTool(Tool):
             parameters = inspect.signature(function).parameters
         except Exception as error:
             msg = (
-                f"Invalid 'path': cannot read the signature or type hints of {self.path!r} "
+                f"Invalid 'function': cannot read the signature or type hints of "
+                f"{name_function(self.function)!r} "
                 f"(Caused by {describe_error(error, show_message=True)})"
             )
             raise ConfigError(msg) from error
         field_definitions: dict[str, Any] = {}
         for parameter_name, parameter in parameters.items():
             if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
-                msg = f"Invalid 'path': parameter {parameter_name!r} must be a named parameter"
+                msg = f"Invalid 'function': parameter {parameter_name!r} must be a named parameter"
                 raise ConfigError(msg)
-            if (
-                parameter_name.startswith("_")
-                or parameter_name in _FRAMEWORK_NAMES
-                or hasattr(StrictModel, parameter_name)
-            ):
-                msg = f"Invalid 'path': parameter {parameter_name!r} has a reserved name"
+            if parameter_name.startswith("_") or hasattr(StrictModel, parameter_name):
+                msg = f"Invalid 'function': parameter {parameter_name!r} has a reserved name"
                 raise ConfigError(msg)
             if parameter_name not in type_hints:
-                msg = f"Invalid 'path': parameter {parameter_name!r} has no type hint"
+                msg = f"Invalid 'function': parameter {parameter_name!r} has no type hint"
                 raise ConfigError(msg)
             default = ... if parameter.default is parameter.empty else parameter.default
             field_definitions[parameter_name] = (type_hints[parameter_name], default)
@@ -123,7 +142,8 @@ class PythonTool(Tool):
             return create_model(function.__name__, __base__=StrictModel, **field_definitions)
         except PydanticSchemaGenerationError as error:
             msg = (
-                f"Invalid 'path': parameter types of {self.path!r} are not supported "
+                f"Invalid 'function': parameter types of "
+                f"{name_function(self.function)!r} are not supported "
                 f"(Caused by {describe_error(error, show_message=True)})"
             )
             raise ConfigError(msg) from error

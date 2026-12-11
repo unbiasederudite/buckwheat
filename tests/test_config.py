@@ -8,34 +8,40 @@ from typing import Any
 import pytest
 
 from buckwheat.bootstrap import build_harness
-from buckwheat.compaction.summarize import SummarizeCompaction
-from buckwheat.compactor import ConfiguredCompactor
+from buckwheat.compactors.base import Compactor
+from buckwheat.compactors.summarize import SummarizeCompactor
 from buckwheat.config import Config, load_config
 from buckwheat.exceptions import ConfigError
-from buckwheat.memory.in_memory import InMemoryMemory
 from buckwheat.messages import ToolResultPart
+from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.tools.python import PythonTool
-from buckwheat.usage import Usage
 from config_support import VALID, write_config
-from fakes import EchoAgent, fake_litellm, litellm_reply, litellm_tool_call
+from fakes import (
+    EchoAgent,
+    fake_litellm,
+    litellm_reply,
+    litellm_tool_call,
+    make_session,
+    start_session,
+)
 
 
-def test_a_config_without_a_memory_section_is_rejected(tmp_path: Path) -> None:
-    config_data = {key: value for key, value in VALID.items() if key != "memory"}
+def test_a_config_without_a_session_store_section_is_rejected(tmp_path: Path) -> None:
+    config_data = {key: value for key, value in VALID.items() if key != "session_store"}
 
-    with pytest.raises(ConfigError, match=r"memory\s+Field required"):
+    with pytest.raises(ConfigError, match=r"session_store\s+Field required"):
         load_config(write_config(tmp_path, config_data))
 
 
-def test_valid_file_loads_with_agents_and_memory(tmp_path: Path) -> None:
+def test_valid_file_loads_with_agents_and_session_store(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, VALID))
 
     assert isinstance(config.agents["helper"], EchoAgent)
     assert config.models["large"].litellm_model_id == "test/large"
     assert config.models["large"].litellm_params == {"temperature": 0.2}
     assert config.models["small"].litellm_params == {}
-    assert config.agents["helper"].model_name == "small"
-    assert isinstance(config.memory, InMemoryMemory)
+    assert config.agents["helper"].model == config.models["small"]
+    assert isinstance(config.session_store, InMemorySessionStore)
 
 
 def test_dollar_brace_text_in_the_file_is_not_expanded(
@@ -109,9 +115,9 @@ def test_an_agent_entry_with_an_unknown_type_fails_at_load(tmp_path: Path) -> No
         load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
 
 
-def test_a_memory_entry_without_a_type_fails_at_load_naming_where(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"memory\s+Value error, Missing 'type'"):
-        load_config(write_config(tmp_path, {**VALID, "memory": {}}))
+def test_a_session_store_entry_without_a_type_fails_at_load_naming_where(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"session_store\s+Value error, Missing 'type'"):
+        load_config(write_config(tmp_path, {**VALID, "session_store": {}}))
 
 
 def test_a_value_in_the_wrong_place_is_named_but_never_echoed(tmp_path: Path) -> None:
@@ -131,19 +137,20 @@ def test_a_model_entry_with_an_unknown_key_fails_at_load_naming_it(tmp_path: Pat
 
 
 async def test_harness_built_from_a_config_file_runs_a_turn(tmp_path: Path) -> None:
-    harness = build_harness(load_config(write_config(tmp_path, VALID)))
-    session = await harness.create_session("helper")
+    config = load_config(write_config(tmp_path, VALID))
+    session = await start_session(build_harness(config), config.agents["helper"])
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert turn.response_messages[0].text == "echo: hi"
-    assert await session.usage() == Usage(input_tokens=10, output_tokens=5)
+    spent = await session.spend()
+    assert (spent.input_tokens, spent.output_tokens) == (10, 5)
 
 
-def test_a_memory_entry_with_an_unknown_key_fails_at_load_naming_it(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match=r"memory\.retries\s+Extra inputs"):
+def test_a_session_store_entry_with_an_unknown_key_fails_at_load_naming_it(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"session_store\.retries\s+Extra inputs"):
         load_config(
-            write_config(tmp_path, {**VALID, "memory": {"type": "in_memory", "retries": 3}})
+            write_config(tmp_path, {**VALID, "session_store": {"type": "in_memory", "retries": 3}})
         )
 
 
@@ -169,7 +176,7 @@ def test_a_dumped_config_keeps_the_fields_of_each_plugin(tmp_path: Path) -> None
     agent_entry = {
         "type": "langgraph",
         "instructions": "Be brief.",
-        "model_name": "small",
+        "model": "small",
         "entrypoint": "sample_graphs:build_single",
     }
     config = load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
@@ -177,23 +184,15 @@ def test_a_dumped_config_keeps_the_fields_of_each_plugin(tmp_path: Path) -> None
     assert config.model_dump()["agents"]["helper"]["entrypoint"] == "sample_graphs:build_single"
 
 
-def test_plugins_lists_the_memory_and_the_agents_by_their_location(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, VALID))
-
-    plugins = config.plugins()
-
-    assert list(plugins) == ["memory", "agents.helper"]
-    assert plugins["memory"] is config.memory
-    assert plugins["agents.helper"] is config.agents["helper"]
-
-
-def test_a_memory_that_fails_its_startup_check_stops_the_build_naming_it(tmp_path: Path) -> None:
-    memory_entry = {"type": "fakes:BrokenSetupMemory"}
-    config = load_config(write_config(tmp_path, {**VALID, "memory": memory_entry}))
+def test_a_session_store_that_fails_its_startup_check_stops_the_build_naming_it(
+    tmp_path: Path,
+) -> None:
+    memory_entry = {"type": "fakes:BrokenSetupStore"}
+    config = load_config(write_config(tmp_path, {**VALID, "session_store": memory_entry}))
 
     with pytest.raises(
         ConfigError,
-        match=r"Cannot set up memory \(Caused by ConfigError: no disk",
+        match=r"Cannot set up session_store \(Caused by ConfigError: no disk",
     ):
         build_harness(config)
 
@@ -209,7 +208,7 @@ def test_binary_file_raises_config_error(tmp_path: Path) -> None:
 def test_a_problem_spanning_several_fields_names_the_agent_and_the_model(
     tmp_path: Path,
 ) -> None:
-    agent_entry = {**VALID["agents"]["helper"], "model_name": "gigantic"}
+    agent_entry = {**VALID["agents"]["helper"], "model": "gigantic"}
 
     with pytest.raises(ConfigError) as raised:
         load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
@@ -221,7 +220,7 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
     tmp_path: Path,
 ) -> None:
     config_data = {
-        "memory": {"type": "in_memory"},
+        "session_store": {"type": "in_memory"},
         "models": {
             "small": {
                 "litellm_model_id": "openai/gpt-4o",
@@ -232,20 +231,20 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
             "helper": {
                 "type": "langgraph",
                 "instructions": "Be brief.",
-                "model_name": "small",
+                "model": "small",
                 "entrypoint": "sample_graphs:build_single",
             }
         },
     }
-    harness = build_harness(load_config(write_config(tmp_path, config_data)))
-    session = await harness.create_session("helper")
+    config = load_config(write_config(tmp_path, config_data))
+    session = await start_session(build_harness(config), config.agents["helper"])
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert turn.response_messages[0].text == "hi from mock"
-    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (10, 20)
-    assert turn.cost.usd is not None
-    assert turn.cost.usd > 0
+    assert (turn.spend.input_tokens, turn.spend.output_tokens) == (10, 20)
+    assert turn.spend.cost_usd is not None
+    assert turn.spend.cost_usd > 0
 
 
 @pytest.fixture
@@ -261,31 +260,32 @@ async def test_the_example_config_file_builds_a_working_harness(
     harness = build_harness(config)
 
     assert set(config.agents) == {"simple_agent"}
-    session = await harness.create_session("simple_agent")
-    assert await session.history() == []
+    session = await start_session(harness, config.agents["simple_agent"])
+    assert await session.messages() == []
 
 
 async def test_the_example_agent_runs_a_turn_with_a_mocked_model(example_config: Config) -> None:
-    mocked = {
-        name: model.with_params({"mock_response": "from the example"})
-        for name, model in example_config.models.items()
-    }
-    harness = build_harness(example_config.model_copy(update={"models": mocked}))
-    session = await harness.create_session("simple_agent")
+    agent = example_config.agents["simple_agent"]
+    mocked = agent.model_copy(
+        update={"model": agent.model.with_params({"mock_response": "from the example"})}
+    )
+    session = await make_session(mocked)
 
-    turn = await session.send_turn("hi")
+    turn = await session.run_turn("hi")
 
     assert turn.response_messages[0].text == "from the example"
-    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (10, 20)
+    assert (turn.spend.input_tokens, turn.spend.output_tokens) == (10, 20)
 
 
 async def test_the_example_agent_answers_a_turn_that_offers_no_tools(
     monkeypatch: pytest.MonkeyPatch, example_config: Config
 ) -> None:
     requests = fake_litellm(monkeypatch, litellm_reply("Hello."))
-    session = await build_harness(example_config).create_session("simple_agent")
+    session = await start_session(
+        build_harness(example_config), example_config.agents["simple_agent"]
+    )
 
-    turn = await session.send_turn("hi", offered_tool_names=[])
+    turn = await session.run_turn("hi", tools=[])
 
     assert turn.response_messages[0].text == "Hello."
     assert "tools" not in requests[0]
@@ -298,12 +298,12 @@ async def test_the_example_agent_runs_its_tool_with_a_mocked_model(
     fake_litellm(
         monkeypatch, litellm_reply(None, tool_calls=[call]), litellm_reply("It is 14:05 in Kyiv.")
     )
-    harness = build_harness(example_config)
-    session = await harness.create_session("simple_agent")
+    session = await start_session(
+        build_harness(example_config), example_config.agents["simple_agent"]
+    )
 
-    turn = await session.send_turn("What time is it in Kyiv?")
+    turn = await session.run_turn("What time is it in Kyiv?")
 
-    assert turn.offered_tool_names == ["current_time"]
     assert [message.role for message in turn.response_messages] == [
         "assistant",
         "tool",
@@ -316,28 +316,28 @@ async def test_the_example_agent_runs_its_tool_with_a_mocked_model(
     assert turn.response_messages[2].text == "It is 14:05 in Kyiv."
 
 
-TOOL_ENTRY = {"type": "python", "path": "tool_samples:add"}
+TOOL_ENTRY = {"type": "python", "function": "tool_samples:add"}
 
 
 def test_tools_load_by_name_and_agents_name_the_ones_they_use(tmp_path: Path) -> None:
-    agent_entry = {**VALID["agents"]["helper"], "tool_names": ["add"]}
+    agent_entry = {**VALID["agents"]["helper"], "tools": ["add"]}
     config_data = {**VALID, "tools": {"add": TOOL_ENTRY}, "agents": {"helper": agent_entry}}
 
     config = load_config(write_config(tmp_path, config_data))
 
     assert isinstance(config.tools["add"], PythonTool)
-    assert config.agents["helper"].tool_names == ["add"]
+    assert config.agents["helper"].tools == [config.tools["add"]]
 
 
-def test_tools_and_tool_names_default_to_empty(tmp_path: Path) -> None:
+def test_tools_and_an_agents_tools_default_to_empty(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, VALID))
 
     assert config.tools == {}
-    assert config.agents["helper"].tool_names == []
+    assert config.agents["helper"].tools == []
 
 
 def test_an_agent_naming_an_unknown_tool_fails_at_load_naming_both(tmp_path: Path) -> None:
-    agent_entry = {**VALID["agents"]["helper"], "tool_names": ["nowhere"]}
+    agent_entry = {**VALID["agents"]["helper"], "tools": ["nowhere"]}
 
     with pytest.raises(ConfigError, match="Agent 'helper' names unknown tool 'nowhere'"):
         load_config(write_config(tmp_path, {**VALID, "agents": {"helper": agent_entry}}))
@@ -348,92 +348,137 @@ def test_a_tool_entry_without_a_type_fails_at_load_naming_where(tmp_path: Path) 
         load_config(write_config(tmp_path, {**VALID, "tools": {"add": {"path": "x:y"}}}))
 
 
-def test_plugins_lists_the_tools_by_their_location(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, {**VALID, "tools": {"add": TOOL_ENTRY}}))
-
-    plugins = config.plugins()
-
-    assert list(plugins) == ["memory", "tools.add", "agents.helper"]
-    assert plugins["tools.add"] is config.tools["add"]
-
-
 def test_a_tool_that_fails_its_startup_check_stops_the_build_naming_the_tool(
     tmp_path: Path,
 ) -> None:
-    tool_entry = {"type": "python", "path": "tool_samples:no_hint"}
+    tool_entry = {"type": "python", "function": "tool_samples:no_hint"}
     config = load_config(write_config(tmp_path, {**VALID, "tools": {"bad": tool_entry}}))
 
     with pytest.raises(
         ConfigError,
         match=r"Cannot set up tools\.bad "
-        r"\(Caused by ConfigError: Invalid 'path'",
+        r"\(Caused by ConfigError: Invalid 'function'",
     ):
         build_harness(config)
 
 
-COMPACTION = {
+COMPACTOR = {
     "type": "summarize",
-    "model_name": "small",
+    "model": "small",
     "instructions": "Summarize.",
     "threshold": 0.7,
     "keep_recent_turns": 3,
 }
 
 
-def with_compaction(compaction: dict[str, Any], **models: Any) -> dict[str, Any]:
+def with_compactor(compactor: dict[str, Any], **models: Any) -> dict[str, Any]:
     window = {"litellm_model_id": "test/small", "context_window": 8000}
     known = {"small": window, "large": {**window, "litellm_model_id": "test/large"}}
-    return {**VALID, "models": {**known, **models}, "compaction": compaction}
+    agents = {name: {**entry, "compactor": compactor} for name, entry in VALID["agents"].items()}
+    return {**VALID, "models": {**known, **models}, "agents": agents}
 
 
-def test_a_compaction_section_picks_its_plugin_by_type(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+def helper_compactor(config: Config) -> Compactor | None:
+    return config.agents["helper"].compactor
 
-    assert isinstance(config.compaction, SummarizeCompaction)
-    assert (config.compaction.threshold, config.compaction.keep_recent_turns) == (0.7, 3)
+
+def test_the_compaction_of_an_agent_picks_its_plugin_by_type(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, with_compactor(COMPACTOR)))
+
+    compactor = helper_compactor(config)
+    assert isinstance(compactor, SummarizeCompactor)
+    assert (compactor.threshold, compactor.keep_recent_turns) == (0.7, 3)
 
 
 def test_the_model_params_of_a_compaction_are_read_and_empty_when_not_set(tmp_path: Path) -> None:
-    plain = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+    plain = load_config(write_config(tmp_path, with_compactor(COMPACTOR)))
     params = {"temperature": 0, "max_tokens": 300}
     given = load_config(
-        write_config(tmp_path, with_compaction({**COMPACTION, "model_params": params}))
+        write_config(tmp_path, with_compactor({**COMPACTOR, "model_params": params}))
     )
 
-    assert plain.compaction is not None
-    assert given.compaction is not None
-    assert plain.compaction.model_params == {}
-    assert given.compaction.model_params == params
+    assert helper_compactor(plain) is not None
+    assert helper_compactor(given) is not None
+    assert helper_compactor(plain).model_params == {}  # type: ignore[union-attr]
+    assert helper_compactor(given).model_params == params  # type: ignore[union-attr]
 
 
 def test_a_compaction_that_names_an_unknown_model_is_rejected_at_load(tmp_path: Path) -> None:
-    entry = {**COMPACTION, "model_name": "nonsense"}
+    entry = {**COMPACTOR, "model": "nonsense"}
 
-    with pytest.raises(ConfigError, match="Compaction names unknown model 'nonsense'"):
-        load_config(write_config(tmp_path, with_compaction(entry)))
+    with pytest.raises(
+        ConfigError, match="Agent 'helper' compactor names unknown model 'nonsense'"
+    ):
+        load_config(write_config(tmp_path, with_compactor(entry)))
 
 
-@pytest.mark.parametrize(
-    "missing", ["model_name", "instructions", "threshold", "keep_recent_turns"]
-)
+@pytest.mark.parametrize("missing", ["instructions", "threshold", "keep_recent_turns"])
 def test_summarize_needs_all_its_fields(tmp_path: Path, missing: str) -> None:
-    entry = {key: value for key, value in COMPACTION.items() if key != missing}
+    entry = {key: value for key, value in COMPACTOR.items() if key != missing}
 
     with pytest.raises(ConfigError, match=missing):
-        load_config(write_config(tmp_path, with_compaction(entry)))
+        load_config(write_config(tmp_path, with_compactor(entry)))
 
 
-def test_the_compaction_section_is_optional(tmp_path: Path) -> None:
-    assert load_config(write_config(tmp_path, VALID)).compaction is None
+def test_summarize_without_a_model_uses_the_model_of_the_turn(tmp_path: Path) -> None:
+    entry = {key: value for key, value in COMPACTOR.items() if key != "model"}
+
+    config = load_config(write_config(tmp_path, with_compactor(entry)))
+
+    compactor = helper_compactor(config)
+    assert compactor is not None
+    assert compactor.model is None
 
 
-def test_compaction_is_checked_and_handed_to_the_sessions(tmp_path: Path) -> None:
-    config = load_config(write_config(tmp_path, with_compaction(COMPACTION)))
+def test_the_compaction_of_an_agent_is_optional(tmp_path: Path) -> None:
+    assert helper_compactor(load_config(write_config(tmp_path, VALID))) is None
 
-    harness = build_harness(config)
 
-    assert isinstance(harness._compactor, ConfiguredCompactor)
-    assert harness._compactor._compaction is config.compaction
+def test_each_agent_has_its_own_compaction(tmp_path: Path) -> None:
+    data = with_compactor(COMPACTOR)
+    data["agents"]["other"] = {
+        **VALID["agents"]["helper"],
+        "compactor": {**COMPACTOR, "threshold": 0.5},
+    }
+
+    config = load_config(write_config(tmp_path, data))
+
+    assert [config.agents[name].compactor.threshold for name in ("helper", "other")] == [0.7, 0.5]  # type: ignore[union-attr]
+
+
+def test_a_top_level_compaction_is_no_longer_accepted(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="compactor"):
+        load_config(write_config(tmp_path, {**VALID, "compactor": COMPACTOR}))
+
+
+def test_the_compaction_of_an_agent_is_checked_when_the_harness_is_built(tmp_path: Path) -> None:
+    data = with_compactor({"type": "fakes:BrokenSetupCompactor"})
+
+    with pytest.raises(ConfigError, match=r"Cannot set up agents\.helper\.compactor "):
+        build_harness(load_config(write_config(tmp_path, data)))
+
+
+def test_a_tool_is_named_by_its_key_in_the_configuration(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path, {**VALID, "tools": {"plus": TOOL_ENTRY}}))
+
+    assert config.tools["plus"].name == "plus"
+
+
+def test_tools_that_are_not_an_object_are_rejected_at_load(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="tools"):
+        load_config(write_config(tmp_path, {**VALID, "tools": ["add"]}))
+
+
+def test_agents_that_are_not_an_object_are_rejected_at_load(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="agents"):
+        load_config(write_config(tmp_path, {**VALID, "agents": ["helper"]}))
+
+
+def test_a_tool_entry_cannot_set_its_own_name(tmp_path: Path) -> None:
+    entry = {**TOOL_ENTRY, "name": "other"}
+
+    with pytest.raises(ConfigError, match=r"Invalid 'name': it is the key of the entry"):
+        load_config(write_config(tmp_path, {**VALID, "tools": {"plus": entry}}))
 
 
 def test_the_removed_message_limit_is_rejected_as_an_unknown_setting(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""Compaction through the whole stack with many settings: windows, thresholds, models."""
+"""Compactor through the whole stack with many settings: windows, thresholds, models."""
 
 import asyncio
 from pathlib import Path
@@ -7,9 +7,8 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.session import Session
-from e2e_support import TOOL_LOOP, harness_from_config, make_config, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS
+from e2e_support import TOOL_LOOP, make_config, session_from_config, tool_agent
+from fakes import SUMMARY_INSTRUCTIONS, AgentSession
 from fuzz_support import SmartProvider, provider_for
 
 pytestmark = pytest.mark.usefixtures("fake_api_key")
@@ -29,26 +28,26 @@ async def open_session(
     keep: int = 1,
     summarizer: str = "small",
     summarizer_window: int | None = None,
-    compaction_params: dict[str, Any] | None = None,
-) -> Session:
-    compaction = {
+    compactor_params: dict[str, Any] | None = None,
+) -> AgentSession:
+    compactor = {
         "type": "summarize",
-        "model_name": summarizer,
+        "model": summarizer,
         "instructions": SUMMARY_INSTRUCTIONS,
         "threshold": threshold,
         "keep_recent_turns": keep,
-        **({"model_params": compaction_params} if compaction_params else {}),
+        **({"model_params": compactor_params} if compactor_params else {}),
     }
     config = make_config(
         provider.scripted,
         agents={"assistant": tool_agent(["repeat"], TOOL_LOOP)},
-        compaction=compaction,
+        compactor=compactor,
     )
     config["models"]["small"]["context_window"] = small
     config["models"]["large"]["context_window"] = large or small
     if summarizer_window is not None:
         config["models"][summarizer]["context_window"] = summarizer_window
-    return await harness_from_config(tmp_path, config).create_session("assistant")
+    return await session_from_config(tmp_path, config, "assistant")
 
 
 async def summary_started(provider: SmartProvider, after: int) -> None:
@@ -58,12 +57,12 @@ async def summary_started(provider: SmartProvider, after: int) -> None:
             await asyncio.sleep(0.01)
 
 
-async def chat(session: Session, count: int = TURNS) -> list[str]:
+async def chat(session: AgentSession, count: int = TURNS) -> list[str]:
     """Send plain Turns; return the failures (empty when every Turn completed)."""
     failures = []
     for n in range(count):
         try:
-            await session.send_turn(PLAIN_TEXT.format(n=n))
+            await session.run_turn(PLAIN_TEXT.format(n=n))
         except TurnFailedError as error:
             failures.append(str(error))
     return failures
@@ -89,8 +88,8 @@ async def test_every_combination_keeps_the_chat_valid_and_the_billing_exact(
         )
 
         failures = await chat(session)
-        usage = await session.usage()
-        history = await session.history()
+        usage = await session.spend()
+        history = await session.messages()
 
         # what a strict provider would refuse never happens
         assert provider.problems == []
@@ -105,7 +104,10 @@ async def test_every_combination_keeps_the_chat_valid_and_the_billing_exact(
         if window >= 1500 and threshold <= 0.8 and keep <= 2:
             assert failures == []  # the settings leave room: no Turn may fail
         if provider.summary_requests:
-            assert history[0].text.startswith("<conversation_summary>\n")
+            compaction = (await session._stored_session.get_conversation()).compaction
+            assert compaction is not None
+            assert compaction.summary is not None
+            assert compaction.summary.text.startswith("<conversation_summary>\n")
     finally:
         provider.close()
 
@@ -119,8 +121,8 @@ async def test_a_low_threshold_summarizes_every_turn_and_keeps_only_the_recent_o
 
         assert await chat(session) == []
 
-        # one summary, then the 2 kept Turns, then the new one, as messages: 1 + 2 * 3
-        assert len(await session.history()) == 1 + 2 * 3
+        # the 2 kept Turns, then the new one, as messages: 2 * 3
+        assert len(await session.messages()) == 2 * 3
         assert provider.summary_requests == TURNS - 3  # from the 4th Turn on, one per Turn
     finally:
         provider.close()
@@ -152,25 +154,25 @@ async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_c
     try:
         config = make_config(
             provider.scripted,
-            compaction={
+            compactor={
                 "type": "summarize",
-                "model_name": "small",
+                "model": "small",
                 "instructions": SUMMARY_INSTRUCTIONS,
                 "threshold": 0.8,
                 "keep_recent_turns": 1,
             },
         )
         config["models"]["small"]["litellm_model_id"] = "openai/a-model-nobody-has-heard-of"
-        session = await harness_from_config(tmp_path, config).create_session("plain")
+        session = await session_from_config(tmp_path, config, "plain")
 
         with pytest.raises(TurnFailedError) as caught:
-            await session.send_turn("hello")
+            await session.run_turn("hello")
 
         assert str(caught.value) == (
-            "CompactionFailedError: Cannot compact history (Caused by ConfigError)"
+            "CompactorFailedError: Cannot compact conversation (Caused by ConfigError)"
         )
         assert "Missing 'context_window'" in caplog.text  # the reason is in the log's traceback
-        assert await session.history() == []
+        assert await session.messages() == []
         assert provider.requests == []  # nothing was sent
     finally:
         provider.close()
@@ -208,12 +210,12 @@ async def test_a_summarizer_whose_window_cannot_hold_the_old_chat_fails_every_tu
 
         assert failures
         assert all(
-            "CompactionFailedError: Cannot compact history (Caused by " in f for f in failures
+            "CompactorFailedError: Cannot compact conversation (Caused by " in f for f in failures
         )
         assert all(OVERFLOW in f for f in failures)
         # the Turns before the first compaction completed; none after it did, and nothing was lost
         done = TURNS - len(failures)
-        assert len(await session.history()) == 2 * done
+        assert len(await session.messages()) == 2 * done
     finally:
         provider.close()
 
@@ -229,7 +231,7 @@ async def test_a_summary_longer_than_what_it_replaces_still_works_but_summarizes
 
         assert provider.problems == []
         assert all(OVERFLOW in failure for failure in failures)
-        usage = await session.usage()
+        usage = await session.spend()
         assert usage.input_tokens == sum(p for p, _ in provider.billed)
     finally:
         provider.close()
@@ -246,7 +248,7 @@ async def test_the_params_of_the_compaction_reach_only_the_summarizer(tmp_path: 
             provider,
             small=300,
             threshold=0.5,
-            compaction_params={"temperature": 0, "max_tokens": 77},
+            compactor_params={"temperature": 0, "max_tokens": 77},
         )
 
         await chat(session, 6)
@@ -267,7 +269,7 @@ async def test_old_tool_turns_are_summarized_as_text_and_the_next_request_is_val
     provider = provider_for(1500, 1500)
     try:
         session = await open_session(tmp_path, provider, small=1500, threshold=0.05, keep=1)
-        await session.send_turn("use the tool <chain:2:20>")
+        await session.run_turn("use the tool <chain:2:20>")
 
         assert await chat(session, 4) == []
 
@@ -295,17 +297,15 @@ async def test_sessions_compacting_at_the_same_time_do_not_mix_their_histories(
                 await open_session(tmp_path / str(index), provider, small=300, threshold=0.5)
             )
 
-        async def talk(index: int, session: Session) -> None:
+        async def talk(index: int, session: AgentSession) -> None:
             for n in range(8):
-                await session.send_turn(f"session {index} says number {n} please")
+                await session.run_turn(f"session {index} says number {n} please")
 
         await asyncio.gather(*(talk(i, s) for i, s in enumerate(sessions)))
 
         for index, session in enumerate(sessions):
-            texts = [m.text for m in await session.history() if m.role == "user"]
-            assert all(
-                f"session {index}" in t or t.startswith("<conversation_summary>") for t in texts
-            )
+            texts = [m.text for m in await session.messages() if m.role == "user"]
+            assert all(f"session {index}" in t for t in texts)
             assert texts[-1] == f"session {index} says number 7 please"
         assert provider.problems == []
     finally:
@@ -320,19 +320,19 @@ async def test_a_second_turn_during_a_compaction_is_refused_and_the_first_finish
         session = await open_session(tmp_path, provider, small=300, threshold=0.3, keep=1)
         assert await chat(session, 3) == []
         summaries = provider.summary_requests
-        first = asyncio.create_task(session.send_turn("a fourth message please"))
+        first = asyncio.create_task(session.run_turn("a fourth message please"))
         await summary_started(provider, after=summaries)
 
         with pytest.raises(Exception, match=r"busy|running"):
-            await session.send_turn("meanwhile")
+            await session.run_turn("meanwhile")
         turn = await first
 
-        assert turn.error_message is None
+        assert turn.response_messages
     finally:
         provider.close()
 
 
-async def test_a_turn_cancelled_during_its_compaction_is_stored_as_failed_and_the_next_one_works(
+async def test_a_turn_cancelled_during_its_compaction_is_not_stored_and_the_next_one_works(
     tmp_path: Path,
 ) -> None:
     provider = provider_for(300, 300, summary_delay=0.5)
@@ -340,21 +340,21 @@ async def test_a_turn_cancelled_during_its_compaction_is_stored_as_failed_and_th
         session = await open_session(tmp_path, provider, small=300, threshold=0.3, keep=1)
         assert await chat(session, 3) == []
         summaries = provider.summary_requests
-        before = await session.history()
-        usage_before = await session.usage()
-        task = asyncio.create_task(session.send_turn("a fourth message please"))
+        before = await session.messages()
+        usage_before = await session.spend()
+        turns_before = (await session._stored_session.get_conversation()).turns
+        task = asyncio.create_task(session.run_turn("a fourth message please"))
         await summary_started(provider, after=summaries)
 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert await session.history() == before
-        [*_, cancelled] = await session._memory.list_turns(session.session_id)
-        assert (cancelled.error_message, cancelled.spend) == ("CancelledError", {})
-        assert await session.usage() == usage_before  # the summary call in flight was not billed
+        assert await session.messages() == before
+        assert (await session._stored_session.get_conversation()).turns == turns_before
+        assert await session.spend() == usage_before  # the summary call in flight was not billed
         provider.summary_delay = 0
-        turn = await session.send_turn("a fifth message please")
-        assert turn.error_message is None
+        turn = await session.run_turn("a fifth message please")
+        assert turn.response_messages
     finally:
         provider.close()

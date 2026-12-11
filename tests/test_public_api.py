@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import buckwheat
-from e2e_support import harness_from_config, make_config
+from e2e_support import make_config, session_from_config
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 PUBLIC_NAMES = {
@@ -18,22 +18,22 @@ PUBLIC_NAMES = {
     "Config",
     "Session",
     "Harness",
+    "Conversation",
     "build_harness",
     "load_config",
     # read what happened
-    "Cost",
     "Message",
+    "ModelCall",
     "Part",
     "Spend",
     "TextPart",
     "ToolCallPart",
     "ToolResultPart",
     "Turn",
-    "Usage",
     # handle errors
     "AgentError",
     "AgentFailedError",
-    "CompactionFailedError",
+    "CompactorFailedError",
     "ConfigError",
     "ModelFailedError",
     "NotAllowedError",
@@ -43,10 +43,12 @@ PUBLIC_NAMES = {
     "TurnFailedError",
     # write plugins
     "Agent",
+    "Compactor",
+    "SessionStore",
     "Compaction",
-    "Memory",
     "Model",
     "Plugin",
+    "PluginRegistry",
     "SpendLedger",
     "Tool",
     # print the logs
@@ -106,27 +108,27 @@ async def test_plugins_written_with_the_public_names_run_a_conversation(
             "assistant": {
                 "type": "examples.custom_plugins.plugins:ToolLoopAgent",
                 "instructions": "Answer briefly.",
-                "model_name": "small",
-                "tool_names": ["shout"],
+                "model": "small",
+                "tools": ["shout"],
             }
         },
-        compaction={"type": "examples.custom_plugins.plugins:KeepLastTurn"},
+        compactor={"type": "examples.custom_plugins.plugins:KeepLastTurn"},
     )
-    config["memory"] = {"type": "examples.custom_plugins.plugins:DictMemory"}
+    config["session_store"] = {"type": "examples.custom_plugins.plugins:DictSessionStore"}
     config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
+    session = await session_from_config(tmp_path, config, "assistant")
 
-    first = await session.send_turn("shout hi")
-    second = await session.send_turn("again")
-    third = await session.send_turn("once more")  # the first Turn is compacted away before it
+    first = await session.run_turn("shout hi")
+    second = await session.run_turn("again")
+    third = await session.run_turn("once more")  # the first Turn is compacted away before it
 
-    spent = [first.usage + second.usage + third.usage, first.cost + second.cost + third.cost]
-    assert [await session.usage(), await session.cost()] == spent
+    spent = first.spend + second.spend + third.spend
+    assert await session.spend() == spent
 
     assert [m.text for m in first.response_messages if m.role == "assistant"][-1] == "one"
     assert isinstance(first.response_messages[1].parts[0], buckwheat.ToolResultPart)
     assert first.response_messages[1].parts[0].text == "HI"
-    assert [m.text for m in await session.history() if m.role == "user"] == ["again", "once more"]
+    assert [m.text for m in await session.messages() if m.role == "user"] == ["again", "once more"]
 
 
 async def test_the_sample_agent_gives_the_model_tool_errors_instead_of_failing_the_turn(
@@ -142,15 +144,15 @@ async def test_the_sample_agent_gives_the_model_tool_errors_instead_of_failing_t
             "assistant": {
                 "type": "examples.custom_plugins.plugins:ToolLoopAgent",
                 "instructions": "Answer briefly.",
-                "model_name": "small",
-                "tool_names": ["shout"],
+                "model": "small",
+                "tools": ["shout"],
             }
         },
     )
     config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await harness_from_config(tmp_path, config).create_session("assistant")
+    session = await session_from_config(tmp_path, config, "assistant")
 
-    turn = await session.send_turn("shout")
+    turn = await session.run_turn("shout")
 
     results = turn.response_messages[1].parts
     assert [

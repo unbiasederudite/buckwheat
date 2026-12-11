@@ -25,7 +25,7 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
 ) -> None:
     session = await open_config_session(tmp_path, live_config())
 
-    turn = await session.send_turn("Use the add tool to add 2 and 3, then tell me the sum.")
+    turn = await session.run_turn("Use the add tool to add 2 and 3, then tell me the sum.")
 
     calls = named(caplog, "model_call_finished")
     [tool_call] = named(caplog, "tool_call_finished")[:1]
@@ -36,11 +36,18 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
     assert calls[-1].finish_reason == "stop"  # type: ignore[attr-defined]
     assert (tool_call.tool_name, tool_call.status) == ("add", "completed")  # type: ignore[attr-defined]
     assert finished.status == "completed"  # type: ignore[attr-defined]
-    assert finished.input_tokens == sum(c.input_tokens for c in calls) == turn.usage.input_tokens  # type: ignore[attr-defined]
+    called = sum(c.input_tokens for c in calls)  # type: ignore[attr-defined]
+    assert finished.input_tokens == called == turn.spend.input_tokens  # type: ignore[attr-defined]
     ours = [
         r
         for r in caplog.records
-        if r.name in {"buckwheat.turn_saver", "buckwheat.model", "buckwheat.tools.base"}
+        if r.name
+        in {
+            "buckwheat.session.turn_runner",
+            "buckwheat.session.turn_saver",
+            "buckwheat.model",
+            "buckwheat.tools.base",
+        }
     ]
     assert {r.turn_id for r in ours} == {finished.turn_id}  # type: ignore[attr-defined]
 
@@ -52,7 +59,7 @@ async def test_a_rejected_key_is_logged_by_its_type_and_never_whole(
     session = await open_config_session(tmp_path, live_config())
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("Say hi.")
+        await session.run_turn("Say hi.")
 
     [failed] = named(caplog, "model_call_finished")
     assert (failed.status, cause_name(failed)) == ("failed", "AuthenticationError")  # type: ignore[attr-defined]
@@ -67,7 +74,7 @@ async def test_at_debug_the_real_reply_is_in_no_log_line(
     print_logs()
     session = await open_config_session(tmp_path, live_config())
 
-    turn = await session.send_turn("Reply with the single word: pong.")
+    turn = await session.run_turn("Reply with the single word: pong.")
 
     lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     events = [json.loads(line) for line in lines]

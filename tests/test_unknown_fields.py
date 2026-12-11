@@ -3,10 +3,9 @@
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from buckwheat.cost import Cost
 from buckwheat.messages import Message, TextPart
+from buckwheat.spend import Spend
 from buckwheat.turn import Turn
-from buckwheat.usage import Usage
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
 
@@ -16,14 +15,13 @@ MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
     [
         TextPart(text="hi"),
         MESSAGE,
-        Usage(),
-        Cost(),
+        Spend(),
         Turn(
-            turn_id="t1",
-            requested_model_id="m",
+            id="t1",
+            agent_name="helper",
             user_message=MESSAGE,
             response_messages=[],
-            spend={},
+            model_calls=[],
         ),
     ],
     ids=lambda instance: type(instance).__name__,

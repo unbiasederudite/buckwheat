@@ -12,14 +12,14 @@ from buckwheat.config import load_config
 from buckwheat.exceptions import ConfigError
 
 BASE: dict[str, Any] = {
-    "memory": {"type": "in_memory"},
+    "session_store": {"type": "in_memory"},
     "models": {"small": {"litellm_model_id": "test/small"}},
-    "agents": {"a": {"type": "fakes:EchoAgent", "instructions": "x", "model_name": "small"}},
-    "tools": {"t": {"type": "python", "path": "tool_samples:add"}},
+    "agents": {"a": {"type": "fakes:EchoAgent", "instructions": "x", "model": "small"}},
+    "tools": {"t": {"type": "python", "function": "tool_samples:add"}},
 }
-COMPACTION = {
+COMPACTOR = {
     "type": "summarize",
-    "model_name": "small",
+    "model": "small",
     "instructions": "Summarize.",
     "threshold": 0.8,
     "keep_recent_turns": 2,
@@ -37,7 +37,7 @@ def load(tmp_path: Path, where: str, field: str, value: object) -> None:
     elif where == "model":
         config["models"]["small"][field] = value
     else:
-        config["compaction"] = {**COMPACTION, field: value}
+        config["agents"]["a"]["compactor"] = {**COMPACTOR, field: value}
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
     load_config(path)
@@ -47,9 +47,9 @@ INTEGER_SETTINGS = [
     ("tool", "max_result_chars"),
     ("agent", "max_model_calls"),
     ("model", "context_window"),
-    ("compaction", "keep_recent_turns"),
+    ("compactor", "keep_recent_turns"),
 ]
-NUMBER_SETTINGS = [("tool", "timeout"), ("compaction", "threshold")]
+NUMBER_SETTINGS = [("tool", "timeout"), ("compactor", "threshold")]
 
 
 @pytest.mark.parametrize(("where", "field"), INTEGER_SETTINGS)
@@ -92,8 +92,8 @@ def test_an_integer_setting_accepts_integers(
     [
         ("tool", "timeout", 1),
         ("tool", "timeout", 0.05),
-        ("compaction", "threshold", 1),
-        ("compaction", "threshold", 0.01),
+        ("compactor", "threshold", 1),
+        ("compactor", "threshold", 0.01),
     ],
 )
 def test_a_number_setting_accepts_integers_and_decimals(
@@ -125,7 +125,7 @@ EXAMPLE = json.loads(
 EXAMPLE["models"]["gpt-4o-mini"]["context_window"] = 128000
 EXAMPLE["tools"]["current_time"].update(timeout=10, max_result_chars=1000)
 # The keys whose value is the name of something: an error repeats it so that a typo can be seen.
-NAMED = {"type", "path", "entrypoint", "model_name", "tool_names"}
+NAMED = {"type", "function", "entrypoint", "model", "tools"}
 
 
 def leaf_paths(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -142,7 +142,10 @@ def leaf_paths(node: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
 
 def test_the_checked_config_sets_every_setting() -> None:
     config = Config.model_validate(EXAMPLE)
-    parts: list[BaseModel] = [config, *config.models.values(), *config.plugins().values()]
+    agents = list(config.agents.values())
+    compactors = [agent.compactor for agent in agents if agent.compactor is not None]
+    plugins = [config.session_store, *config.tools.values(), *agents, *compactors]
+    parts: list[BaseModel] = [config, *config.models.values(), *plugins]
 
     unset = {
         f"{type(part).__name__}.{name}"

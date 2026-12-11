@@ -6,15 +6,22 @@ import pytest
 from litellm.types.utils import PromptTokensDetailsWrapper
 from litellm.types.utils import Usage as LiteLLMUsage
 
-from buckwheat.cost import Cost
 from buckwheat.exceptions import ModelFailedError
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import Model
 from buckwheat.spend import Spend
 from buckwheat.tools.base import Tool
-from buckwheat.usage import Usage
-from fakes import costs, fake_litellm, litellm_reply, litellm_tool_call, usages
+from fakes import (
+    by_model,
+    costs,
+    fake_litellm,
+    litellm_reply,
+    litellm_tool_call,
+    tokens,
+    usages,
+    without_ids,
+)
 
 
 def user_message(text: str) -> Message:
@@ -38,11 +45,11 @@ async def spend_of(model: Model, method: str, history: list[Message]) -> dict[st
     """Get what one call of the Model recorded in its ledger, by answering model id."""
     spend_ledger = SpendLedger()
     await complete(model, method, history, spend_ledger=spend_ledger)
-    return spend_ledger.spend
+    return by_model(spend_ledger)
 
 
 def add_tools() -> dict[str, Tool]:
-    return {"add": Tool.build_plugin({"type": "python", "path": "tool_samples:add"})}
+    return {"add": Tool.registry.build({"type": "python", "function": "tool_samples:add"})}
 
 
 async def test_the_reply_usage_and_cost_come_from_the_litellm_completion(method: str) -> None:
@@ -52,11 +59,13 @@ async def test_the_reply_usage_and_cost_come_from_the_litellm_completion(method:
 
     reply = await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
 
-    assert reply == Message(role="assistant", parts=[TextPart(text="Hello there")])
-    [(answered_model_id, spend)] = spend_ledger.spend.items()
+    assert without_ids([reply]) == without_ids(
+        [Message(role="assistant", parts=[TextPart(text="Hello there")])]
+    )
+    [(answered_model_id, spend)] = by_model(spend_ledger).items()
     assert answered_model_id == "gpt-4o"
-    assert spend.usage == Usage(input_tokens=10, output_tokens=20)
-    assert spend.cost.usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
+    assert tokens(spend) == (10, 20)
+    assert spend.cost_usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
 
 
 async def test_request_carries_instructions_then_history_and_the_models_litellm_params(
@@ -86,7 +95,7 @@ async def test_request_carries_instructions_then_history_and_the_models_litellm_
             ],
         }
     ]
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 @pytest.mark.parametrize("content", [None, ""], ids=["null", "empty_string"])
@@ -100,7 +109,7 @@ async def test_a_reply_without_text_fails_but_keeps_the_tokens_it_cost(
     with pytest.raises(ModelFailedError, match="Cannot read reply: no text"):
         await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 @pytest.mark.parametrize(
@@ -121,7 +130,7 @@ async def test_a_reply_that_is_cut_off_or_withheld_fails_but_keeps_the_tokens_it
         await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
 
     assert "half an answ" not in str(error.value)
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 async def test_a_cut_off_reply_fails_even_when_it_holds_a_complete_tool_call(
@@ -223,6 +232,30 @@ async def test_user_messages_in_a_row_are_sent_as_one_message(
     ]
 
 
+async def test_assistant_messages_in_a_row_are_sent_as_one_message(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    calls = fake_litellm(monkeypatch)
+    first = ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 1, "b": 1})
+    second = ToolCallPart(tool_call_id="c2", tool_name="add", arguments={"a": 2, "b": 2})
+    history = [
+        user_message("add"),
+        Message(role="assistant", parts=[TextPart(text="My plan.")]),
+        Message(role="assistant", parts=[first]),
+        Message(role="assistant", parts=[TextPart(text="And one more."), second]),
+        Message(role="tool", parts=[ToolResultPart(tool_call_id="c1", text="2")]),
+        Message(role="tool", parts=[ToolResultPart(tool_call_id="c2", text="4")]),
+    ]
+
+    await complete(Model(litellm_model_id="openai/gpt-4o"), method, history)
+
+    [_, _, joined, *results] = calls[0]["messages"]
+    assert joined["role"] == "assistant"
+    assert joined["content"] == "My plan.\n\nAnd one more."
+    assert [call["id"] for call in joined["tool_calls"]] == ["c1", "c2"]
+    assert [result["role"] for result in results] == ["tool", "tool"]
+
+
 async def test_tool_results_in_a_row_stay_separate_messages(
     monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
@@ -302,7 +335,7 @@ async def test_tool_call_arguments_that_are_not_a_json_object_fail_but_keep_the_
         str(raised.value) == "Cannot read reply: the arguments of a tool call are not a JSON object"
     )
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 @pytest.mark.parametrize(
@@ -363,7 +396,7 @@ async def test_cache_details_in_the_usage_do_not_matter_only_input_and_output_ar
 
     spend = await spend_of(model, method, [])
 
-    assert usages(spend) == {"gpt-4o": Usage(input_tokens=100, output_tokens=20)}
+    assert usages(spend) == {"gpt-4o": (100, 20)}
 
 
 def reply_with_empty_choices() -> SimpleNamespace:
@@ -395,7 +428,7 @@ async def test_a_reply_that_cannot_be_read_fails_naming_the_error_type_but_keeps
         )
 
     assert str(e.value) == f"Cannot read reply (Caused by {error_type})"
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 async def test_a_reply_without_readable_token_counts_fails_with_no_tokens_to_keep(
@@ -410,7 +443,7 @@ async def test_a_reply_without_readable_token_counts_fails_with_no_tokens_to_kee
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
 
-    assert usages(spend_ledger.spend) == {}
+    assert usages(by_model(spend_ledger)) == {}
 
 
 async def test_the_ledger_records_the_cost_litellm_calculated(
@@ -420,7 +453,7 @@ async def test_the_ledger_records_the_cost_litellm_calculated(
 
     spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
 
-    assert costs(spend) == {"gpt-4o": Cost(usd=0.0003)}
+    assert costs(spend) == {"gpt-4o": 0.0003}
 
 
 @pytest.mark.parametrize("response_cost", [0, 0.0], ids=["int", "float"])
@@ -431,7 +464,7 @@ async def test_a_cost_of_zero_is_a_known_cost_not_an_unknown_one(
 
     spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
 
-    assert costs(spend) == {"gpt-4o": Cost(usd=0.0)}
+    assert costs(spend) == {"gpt-4o": 0.0}
 
 
 @pytest.mark.parametrize("response_cost", [None, -1.0, float("nan"), "free", True], ids=str)
@@ -444,7 +477,7 @@ async def test_a_cost_litellm_could_not_calculate_is_unknown(
 
     spend = await spend_of(Model(litellm_model_id="openai/gpt-4o"), method, [])
 
-    assert costs(spend) == {"gpt-4o": Cost(usd=None)}
+    assert costs(spend) == {"gpt-4o": None}
 
 
 async def test_a_failed_reply_keeps_the_cost_of_the_tokens_it_cost(
@@ -458,7 +491,7 @@ async def test_a_failed_reply_keeps_the_cost_of_the_tokens_it_cost(
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
 
-    assert costs(spend_ledger.spend) == {"gpt-4o": Cost(usd=0.0003)}
+    assert costs(by_model(spend_ledger)) == {"gpt-4o": 0.0003}
 
 
 async def test_litellm_prices_a_call_from_its_price_table_and_a_model_it_does_not_know_is_unknown(
@@ -472,8 +505,8 @@ async def test_litellm_prices_a_call_from_its_price_table_and_a_model_it_does_no
     known_spend = await spend_of(known, method, [])
     unknown_spend = await spend_of(unknown, method, [])
 
-    assert known_spend["gpt-4o"].cost.usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
-    assert unknown_spend["not-in-the-table"].cost == Cost(usd=None)
+    assert known_spend["gpt-4o"].cost_usd == pytest.approx(10 * 2.5e-6 + 20 * 1e-5)
+    assert unknown_spend["not-in-the-table"].cost_usd is None
 
 
 async def test_custom_prices_in_the_litellm_params_price_the_call(method: str) -> None:
@@ -483,7 +516,7 @@ async def test_custom_prices_in_the_litellm_params_price_the_call(method: str) -
 
     spend = await spend_of(model, method, [])
 
-    assert spend["my-local-llama"].cost.usd == pytest.approx(10 * 1e-6 + 20 * 3e-6)
+    assert spend["my-local-llama"].cost_usd == pytest.approx(10 * 1e-6 + 20 * 3e-6)
 
 
 async def test_a_reply_without_usage_fails_naming_the_error_type_with_no_tokens_to_keep(
@@ -499,7 +532,7 @@ async def test_a_reply_without_usage_fails_naming_the_error_type_with_no_tokens_
             Model(litellm_model_id="openai/gpt-4o"), method, [], spend_ledger=spend_ledger
         )
 
-    assert spend_ledger.spend == {}
+    assert by_model(spend_ledger) == {}
 
 
 async def test_the_request_keeps_its_own_model_and_messages_whatever_the_params_say(
@@ -517,3 +550,45 @@ async def test_the_request_keeps_its_own_model_and_messages_whatever_the_params_
         {"role": "user", "content": "hi"},
     ]
     assert calls[0]["temperature"] == 0.2
+
+
+async def test_each_reply_has_an_id_that_its_model_call_records(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    fake_litellm(monkeypatch, litellm_reply("one"), litellm_reply("two"))
+    spend_ledger = SpendLedger()
+    model = Model(litellm_model_id="openai/gpt-4o")
+
+    first = await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+    second = await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+
+    assert first.id is not None
+    assert first.id != second.id
+    assert [call.message_id for call in spend_ledger.model_calls] == [first.id, second.id]
+
+
+@pytest.mark.parametrize(
+    ("completion_tokens", "reasoning_tokens", "expected"),
+    [(1000, 900, (100, 900)), (100, 900, (100, 900)), (100, None, (100, 0)), (100, -1, (100, 0))],
+    ids=["reported_inside", "reported_outside", "not_reported", "nonsense"],
+)
+async def test_the_reasoning_tokens_are_counted_apart_from_the_output_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    completion_tokens: int,
+    reasoning_tokens: int | None,
+    expected: tuple[int, int],
+) -> None:
+    usage = SimpleNamespace(
+        prompt_tokens=50,
+        completion_tokens=completion_tokens,
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=reasoning_tokens),
+    )
+    fake_litellm(monkeypatch, litellm_reply(usage=usage))
+    spend_ledger = SpendLedger()
+    model = Model(litellm_model_id="openai/gpt-4o")
+
+    await complete(model, method, [user_message("hi")], spend_ledger=spend_ledger)
+
+    spend = spend_ledger.spend
+    assert (spend.output_tokens, spend.reasoning_tokens) == expected

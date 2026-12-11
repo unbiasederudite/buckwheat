@@ -78,14 +78,16 @@ def test_the_api_reference_shows_no_pydantic_internals(page: str, text: str) -> 
         ("Model.litellm_model_id", "litellm_model_id : str"),
         ("Model.litellm_params", "litellm_params : dict[str, typing.Any] = {}"),
         ("Model.context_window", "context_window : int | None = None"),
-        ("Agent.tool_names", "tool_names : list[str] = []"),
-        ("Cost.usd", "usd : float | None = 0.0"),
-        ("Usage.input_tokens", "input_tokens : int = 0"),
+        ("Agent.tools", "tools : list[ Tool ] = []"),
+        ("Spend.cost_usd", "cost_usd : float | None = 0.0"),
+        ("Spend.input_tokens", "input_tokens : int = 0"),
         ("TextPart.type", "type : Literal['text'] = 'text'"),
-        ("Config.memory", "memory : Memory"),
+        ("Config.session_store", "session_store : SessionStore"),
         ("Config.tools", "tools : dict[str, Tool ] = {}"),
-        ("Config.compaction", "compaction : Compaction | None = None"),
-        ("Turn.spend", "spend : dict[str, Spend ] = {}"),
+        ("Agent.compactor", "compactor : Compactor | None = None"),
+        ("Turn.model_calls", "model_calls : list[ ModelCall ] = []"),
+        ("Turn.id", "id : str = <generated>"),
+        ("Message.id", "id : str = <generated>"),
     ],
 )
 def test_a_field_is_shown_with_its_type_and_default(page: str, field: str, line: str) -> None:
@@ -102,6 +104,8 @@ def test_every_public_field_shows_whether_it_is_required_its_default_and_a_descr
     shown_default = line.partition(" = ")[2]
     if field.is_required():
         assert shown_default == ""
+    elif name == "id":
+        assert shown_default == "<generated>"
     else:
         assert shown_default == repr(field.get_default(call_default_factory=True))
     assert description
@@ -200,7 +204,7 @@ def test_a_public_method_is_on_the_page_with_a_description_of_its_own(
     assert f'id="{name}.{method}"' in page or f'id="Plugin.{method}"' in page
 
 
-@pytest.mark.parametrize("method", ["Plugin.check_setup", "Plugin.register_plugin"])
+@pytest.mark.parametrize("method", ["Plugin.check_setup", "PluginRegistry.register"])
 def test_a_method_of_the_plugin_base_that_the_guide_names_is_on_the_page(
     page: str, method: str
 ) -> None:

@@ -10,13 +10,14 @@ from pydantic import PrivateAttr
 from buckwheat import (
     Agent,
     Compaction,
-    Memory,
+    Compactor,
+    Conversation,
     Message,
     Model,
     Part,
     SessionBusyError,
     SessionNotFoundError,
-    Spend,
+    SessionStore,
     SpendLedger,
     Tool,
     ToolCallPart,
@@ -26,7 +27,7 @@ from buckwheat import (
 )
 
 
-@Agent.register_plugin("tool_loop")
+@Agent.registry.register("tool_loop")
 class ToolLoopAgent(Agent):
     """Calls the model and runs the tools it asks for."""
 
@@ -60,7 +61,7 @@ class ToolLoopAgent(Agent):
         else:
             try:
                 text, is_error = (
-                    await tools[call.tool_name].call(call.tool_name, call.arguments),
+                    await tools[call.tool_name].call(call.arguments),
                     False,
                 )
             except ToolFailedError as error:
@@ -68,7 +69,7 @@ class ToolLoopAgent(Agent):
         return ToolResultPart(tool_call_id=call.tool_call_id, text=text, is_error=is_error)
 
 
-@Tool.register_plugin("shout")
+@Tool.registry.register("shout")
 class ShoutTool(Tool):
     """Writes a word in capitals."""
 
@@ -90,85 +91,70 @@ class ShoutTool(Tool):
         return str(arguments["word"]).upper()
 
 
-@Compaction.register_plugin("keep_last_turn")
-class KeepLastTurn(Compaction):
-    """Keeps only the last Turn, carrying the spend of the Turns it replaces."""
+@Compactor.registry.register("keep_last_turn")
+class KeepLastTurn(Compactor):
+    """Keeps only the last Turn, and what the dropped Turns spent."""
 
     @override
     def should_compact(
-        self, turns: list[Turn], *, context_tokens: int | None, context_window: int | None
+        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
     ) -> bool:
-        return len(turns) > 1
+        return len(conversation.turns) > 1
 
     @override
-    async def compact(
-        self, turns: list[Turn], *, model: Model, spend_ledger: SpendLedger
-    ) -> list[Turn]:
-        spend: dict[str, Spend] = {}
-        for turn in turns:
-            for answered_model_id, turn_spend in turn.spend.items():
-                total = spend.get(answered_model_id)
-                spend[answered_model_id] = turn_spend if total is None else total + turn_spend
-        return [turns[-1].model_copy(update={"spend": spend})]
+    async def _compact(
+        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+    ) -> Conversation:
+        dropped = Conversation(compaction=conversation.compaction, turns=conversation.turns[:-1])
+        return Conversation(
+            compaction=Compaction(spend=dropped.spend), turns=conversation.turns[-1:]
+        )
 
 
-@Memory.register_plugin("dict")
-class DictMemory(Memory):
+@SessionStore.registry.register("dict")
+class DictSessionStore(SessionStore):
     """Keeps Sessions in dictionaries."""
 
-    _agent_names: dict[str, str] = PrivateAttr(default_factory=dict)
-    _turns: dict[str, list[Turn]] = PrivateAttr(default_factory=dict)
-    _context_tokens: dict[str, int] = PrivateAttr(default_factory=dict)
+    _histories: dict[str, Conversation] = PrivateAttr(default_factory=dict)
     _busy: set[str] = PrivateAttr(default_factory=set)
 
     @override
-    async def create_session(self, agent_name: str) -> str:
+    async def create_session(self) -> str:
         session_id = uuid.uuid4().hex
-        self._agent_names[session_id] = agent_name
-        self._turns[session_id] = []
+        self._histories[session_id] = Conversation()
         return session_id
 
     @override
-    async def get_agent_name(self, session_id: str) -> str:
-        self._check(session_id)
-        return self._agent_names[session_id]
+    async def get_sessions(self) -> list[str]:
+        return list(self._histories)
 
     @override
-    async def list_sessions(self) -> list[str]:
-        return list(self._agent_names)
+    async def has_session(self, session_id: str) -> bool:
+        return session_id in self._histories
 
     @override
     async def delete_session(self, session_id: str) -> None:
         self._check(session_id)
-        del self._agent_names[session_id], self._turns[session_id]
+        del self._histories[session_id]
 
     @override
-    async def add_turn(
-        self, session_id: str, turn: Turn, *, context_tokens: int | None = None
-    ) -> None:
+    async def add_turn(self, session_id: str, turn: Turn) -> None:
         self._check(session_id)
-        self._turns[session_id].append(turn)
-        if context_tokens is not None:
-            self._context_tokens[session_id] = context_tokens
+        history = self._histories[session_id]
+        self._histories[session_id] = history.model_copy(update={"turns": [*history.turns, turn]})
 
     @override
-    async def list_turns(self, session_id: str) -> list[Turn]:
+    async def get_conversation(self, session_id: str) -> Conversation:
         self._check(session_id)
-        return list(self._turns[session_id])
+        return self._histories[session_id].model_copy(deep=True)
 
     @override
-    async def replace_turns(self, session_id: str, turns: list[Turn]) -> None:
+    async def set_conversation(self, session_id: str, conversation: Conversation) -> None:
         self._check(session_id)
-        self._turns[session_id] = list(turns)
-        self._context_tokens.pop(session_id, None)
+        self._histories[session_id] = conversation.model_copy(deep=True)
 
     @override
-    async def get_context_tokens(self, session_id: str) -> int | None:
-        self._check(session_id)
-        return self._context_tokens.get(session_id)
-
-    @override
-    def turn_slot(self, session_id: str) -> AbstractAsyncContextManager[None]:
+    def claim_session(self, session_id: str) -> AbstractAsyncContextManager[None]:
         @asynccontextmanager
         async def slot() -> AsyncIterator[None]:
             self._check(session_id)
@@ -184,6 +170,6 @@ class DictMemory(Memory):
         return slot()
 
     def _check(self, session_id: str) -> None:
-        if session_id not in self._agent_names:
+        if session_id not in self._histories:
             msg = f"Session {session_id!r} not found"
             raise SessionNotFoundError(msg)

@@ -8,7 +8,7 @@ import pytest
 
 from buckwheat.exceptions import TurnFailedError
 from e2e_support import print_logs, tool_agent
-from live_support import LIVE, PARAMS, live_config, open_config_session
+from live_support import LIVE, PARAMS, live_config, named_model, open_config_session
 from log_support import HEAD, OPTIONAL, SCHEMA, TURN_FIELDS, kind
 
 pytestmark = LIVE
@@ -27,10 +27,10 @@ async def test_the_events_of_real_turns_follow_the_schema_and_hold_no_message_te
     print_logs()
     session = await open_config_session(tmp_path, config)
 
-    await session.send_turn(f"{USER} Use the add tool to add 2 and 3, then tell me the sum.")
-    await session.send_turn("Call the leaks_secret tool once, then say done.")
+    await session.run_turn(f"{USER} Use the add tool to add 2 and 3, then tell me the sum.")
+    await session.run_turn("Call the leaks_secret tool once, then say done.")
     with pytest.raises(TurnFailedError):
-        await session.send_turn("Say hi.", requested_model_name="bad_key")
+        await session.run_turn("Say hi.", model=named_model("bad_key"))
 
     lines = capsys.readouterr().err.splitlines()
     events: list[dict[str, Any]] = [json.loads(line) for line in lines if line.startswith("{")]

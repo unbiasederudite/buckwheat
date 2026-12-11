@@ -11,11 +11,10 @@ from buckwheat.agents.langgraph import LangGraphAgent
 from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.harness import Harness
 from buckwheat.messages import ToolResultPart
 from buckwheat.model import Model
-from buckwheat.tools.base import Tool
-from fakes import make_harness
+from buckwheat.tools.python import PythonTool
+from fakes import AgentSession, by_model, make_session, start_session
 from live_support import LIVE
 
 pytestmark = LIVE
@@ -23,93 +22,92 @@ pytestmark = LIVE
 LIVE_MODEL_ID = os.environ.get("AGENT_LIVE_MODEL", "openai/gpt-4o-mini")
 LIVE_PARAMS = {"max_tokens": 40, "temperature": 0}
 
+LIVE_MODEL = Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)
+BOGUS_MODEL = Model(litellm_model_id="openai/this-model-does-not-exist", litellm_params=LIVE_PARAMS)
 AGENT = LangGraphAgent(
+    name="helper",
     instructions="You are a terse assistant. Answer in one short sentence.",
-    model_name="live",
+    model=LIVE_MODEL,
     entrypoint="sample_graphs:build_single",
 )
 
 
 @pytest.fixture
-def harness() -> Harness:
-    models = {
-        "live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS),
-        "bogus": Model(
-            litellm_model_id="openai/this-model-does-not-exist", litellm_params=LIVE_PARAMS
-        ),
-    }
-    return make_harness(AGENT, models=models)
+async def session() -> AgentSession:
+    return await make_session(AGENT)
 
 
 async def test_a_real_turn_returns_a_response_message_and_counts_tokens(
-    harness: Harness,
+    session: AgentSession,
 ) -> None:
-    session = await harness.create_session("helper")
 
-    turn = await session.send_turn("Reply with the single word: pong.")
+    turn = await session.run_turn("Reply with the single word: pong.")
 
     assert turn.response_messages[0].text.strip()
-    assert turn.requested_model_id == LIVE_MODEL_ID
-    assert [i.startswith(LIVE_MODEL_ID.split("/")[-1]) for i in turn.spend] == [True]
-    assert turn.usage.input_tokens > 0
-    assert turn.usage.output_tokens > 0
-    assert turn.cost.usd is not None
-    assert turn.cost.usd > 0
+    assert [i.startswith(LIVE_MODEL_ID.split("/")[-1]) for i in by_model(turn)] == [True]
+    assert turn.spend.input_tokens > 0
+    assert turn.spend.output_tokens > 0
+    assert turn.spend.cost_usd is not None
+    assert turn.spend.cost_usd > 0
 
 
-async def test_later_turns_see_earlier_ones(harness: Harness) -> None:
-    session = await harness.create_session("helper")
-    await session.send_turn("Hi, I'm Ada.")
+async def test_later_turns_see_earlier_ones(session: AgentSession) -> None:
+    await session.run_turn("Hi, I'm Ada.")
 
-    turn = await session.send_turn("What is my name?")
+    turn = await session.run_turn("What is my name?")
 
     assert "ada" in turn.response_messages[0].text.lower()
 
 
 async def test_an_unknown_model_fails_the_turn_without_touching_history(
-    harness: Harness,
+    session: AgentSession,
 ) -> None:
-    session = await harness.create_session("helper")
-    await session.send_turn("Reply with the single word: pong.")
-    before = await session.history()
+    await session.run_turn("Reply with the single word: pong.")
+    before = await session.messages()
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("this fails", requested_model_name="bogus")
+        await session.run_turn("this fails", model=BOGUS_MODEL)
 
-    assert await session.history() == before
+    assert await session.messages() == before
 
 
 async def test_a_harness_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
     config_data = {
-        "memory": {"type": "in_memory"},
+        "session_store": {"type": "in_memory"},
         "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
-        "agents": {"helper": {"type": "langgraph", **AGENT.model_dump()}},
+        "agents": {
+            "helper": {
+                "type": "langgraph",
+                "instructions": AGENT.instructions,
+                "model": "live",
+                "entrypoint": AGENT.entrypoint,
+            }
+        },
     }
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config_data))
-    harness = build_harness(load_config(config_path))
-    session = await harness.create_session("helper")
+    config = load_config(config_path)
+    session = await start_session(build_harness(config), config.agents["helper"])
 
-    turn = await session.send_turn("Reply with the single word: pong.")
+    turn = await session.run_turn("Reply with the single word: pong.")
 
     assert turn.response_messages[0].text.strip()
-    assert turn.usage.input_tokens > 0
-    assert await session.history() == [turn.user_message, *turn.response_messages]
+    assert turn.spend.input_tokens > 0
+    assert await session.messages() == [turn.user_message, *turn.response_messages]
 
 
 async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:
+    current_time = PythonTool(function="examples.quick_start.tools:current_time")
     agent = LangGraphAgent(
+        name="helper",
         instructions="Answer briefly. Always use the current_time tool for the time.",
-        model_name="live",
+        model=LIVE_MODEL,
         entrypoint="examples.quick_start.simple_agent:build_graph",
-        tool_names=["current_time"],
+        tools=[current_time],
     )
-    models = {"live": Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)}
-    path = "examples.quick_start.tools:current_time"
-    tools = {"current_time": Tool.build_plugin({"type": "python", "path": path})}
-    session = await make_harness(agent, models=models, tools=tools).create_session("helper")
+    session = await make_session(agent)
 
-    turn = await session.send_turn("What time is it in UTC right now?")
+    turn = await session.run_turn("What time is it in UTC right now?")
 
     assert [message.role for message in turn.response_messages] == [
         "assistant",

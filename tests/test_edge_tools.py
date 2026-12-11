@@ -19,7 +19,7 @@ async def test_a_timeout_error_of_the_tool_itself_is_not_reported_as_the_tools_t
     seconds: float | None,
 ) -> None:
     with pytest.raises(TimeoutError, match="its own"):
-        await TimeoutRaisingTool(timeout=seconds).call("tool", {})
+        await TimeoutRaisingTool(name="tool", timeout=seconds).call({})
 
 
 @pytest.mark.parametrize(
@@ -48,14 +48,14 @@ def test_the_cap_counts_characters_and_keeps_the_beginning(
 async def test_an_empty_result_is_returned_as_it_is() -> None:
     tool = python_tool("repeat", max_result_chars=1)
 
-    assert await tool.call("tool", {"text": "", "times": 5}) == ""
+    assert await tool.call({"text": "", "times": 5}) == ""
 
 
 async def test_a_failure_message_is_not_cut_by_the_cap() -> None:
     tool = python_tool("add", max_result_chars=1)
 
     with pytest.raises(ToolFailedError) as error:
-        await tool.call("tool", {"a": "x", "b": "y"})
+        await tool.call({"a": "x", "b": "y"})
 
     assert len(str(error.value)) > 1
     assert "truncated" not in str(error.value)
@@ -76,7 +76,7 @@ async def test_the_cap_and_the_timeout_work_together(tmp_path: Path, scripted: S
         tool_fields={"repeat": {"max_result_chars": 10}, "sleep_async": {"timeout": 0.1}},
     )
 
-    turn = await session.send_turn("Go")
+    turn = await session.run_turn("Go")
 
     results = {
         part.tool_call_id: part
@@ -107,7 +107,7 @@ async def test_a_slow_tool_among_several_fails_alone_and_the_others_answer(
         tmp_path, provider, agents=agents, tool_fields={"sleep_async": {"timeout": 0.1}}
     )
 
-    turn = await session.send_turn("Go")
+    turn = await session.run_turn("Go")
 
     sent = [m["content"] for m in provider.requests[1]["messages"] if m["role"] == "tool"]
     assert sent == [
@@ -115,7 +115,7 @@ async def test_a_slow_tool_among_several_fails_alone_and_the_others_answer(
         "ToolFailedError: Cannot run tool: timed out after 0.1 seconds",
         "7",
     ]
-    assert turn.error_message is None
+    assert turn.response_messages
 
 
 async def test_a_blocked_thread_of_a_sync_tool_does_not_stop_the_turn_or_the_next_one(
@@ -131,8 +131,8 @@ async def test_a_blocked_thread_of_a_sync_tool_does_not_stop_the_turn_or_the_nex
         tmp_path, provider, agents=agents, tool_fields={"sleep_sync": {"timeout": 0.1}}
     )
 
-    first = await session.send_turn("Sleep")
-    second = await session.send_turn("Again?")
+    first = await session.run_turn("Sleep")
+    second = await session.run_turn("Again?")
 
     assert first.response_messages[-1].text == "It was slow."
     assert second.response_messages[-1].text == "Still fine."

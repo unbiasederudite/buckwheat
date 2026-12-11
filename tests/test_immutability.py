@@ -6,14 +6,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.cost import Cost
 from buckwheat.messages import Message, TextPart
-from buckwheat.usage import Usage
-from fakes import EchoAgent, make_turn
+from buckwheat.spend import Spend
+from fakes import SMALL, EchoAgent, make_turn
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])
 TURN = make_turn()
-AGENT = EchoAgent(instructions="x", model_name="m")
+AGENT = EchoAgent(name="helper", instructions="x", model=SMALL)
 
 
 @pytest.mark.parametrize(
@@ -21,9 +20,8 @@ AGENT = EchoAgent(instructions="x", model_name="m")
     [
         pytest.param(lambda: setattr(TextPart(text="a"), "text", "b"), id="text_part"),
         pytest.param(lambda: setattr(MESSAGE, "role", "assistant"), id="message"),
-        pytest.param(lambda: setattr(TURN, "error_message", "x"), id="turn"),
-        pytest.param(lambda: setattr(Usage(), "input_tokens", 1), id="usage"),
-        pytest.param(lambda: setattr(Cost(), "usd", 1.0), id="cost"),
+        pytest.param(lambda: setattr(TURN, "agent_name", "x"), id="turn"),
+        pytest.param(lambda: setattr(Spend(), "input_tokens", 1), id="spend"),
         pytest.param(lambda: setattr(AGENT, "instructions", "y"), id="agent"),
     ],
 )

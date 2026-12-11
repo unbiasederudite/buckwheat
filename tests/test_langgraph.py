@@ -1,6 +1,7 @@
 """Tests of the `langgraph` Agent plugin."""
 
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -10,23 +11,34 @@ from langchain_core.globals import set_llm_cache
 from litellm.exceptions import AuthenticationError
 from pydantic import ValidationError
 
+import sample_graphs
 from buckwheat.agents.langgraph import LangGraphAgent, ModelChat
-from buckwheat.cost import Cost
 from buckwheat.exceptions import AgentFailedError, ConfigError, ModelFailedError, TurnFailedError
 from buckwheat.ledger import SpendLedger
 from buckwheat.messages import Message, TextPart
 from buckwheat.model import Model
-from buckwheat.usage import Usage
-from fakes import costs, fake_litellm, litellm_reply, make_harness, usages
+from buckwheat.spend import Spend
+from fakes import (
+    SMALL,
+    by_model,
+    costs,
+    fake_litellm,
+    litellm_reply,
+    make_session,
+    usages,
+    without_ids,
+)
 
 UNUSED_MODEL = Model(litellm_model_id="x/y")
 SINGLE = "sample_graphs:build_single"
 TWO_STEPS = "sample_graphs:build_two_steps"
 
 
-def make_langgraph_agent(entrypoint: str = SINGLE, **fields: Any) -> LangGraphAgent:
+def make_langgraph_agent(
+    entrypoint: str | Callable[..., Any] = SINGLE, **fields: Any
+) -> LangGraphAgent:
     return LangGraphAgent(
-        instructions="Be brief.", model_name="small", entrypoint=entrypoint, **fields
+        instructions="Be brief.", name="helper", model=SMALL, entrypoint=entrypoint, **fields
     )
 
 
@@ -42,8 +54,8 @@ async def test_response_messages_and_usage_come_from_the_graph_the_entrypoint_bu
         model, [message("user", "hi")], spend_ledger=spend_ledger
     )
 
-    assert response_messages == [message("assistant", "Hello there")]
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
+    assert without_ids(response_messages) == without_ids([message("assistant", "Hello there")])
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (10, 20)}
 
 
 async def test_request_carries_instructions_then_the_whole_history(
@@ -66,7 +78,7 @@ async def test_request_carries_instructions_then_the_whole_history(
     ]
 
 
-async def test_a_graph_with_two_model_calls_replies_with_the_last_and_counts_both(
+async def test_a_graph_with_two_model_calls_replies_with_both_and_counts_both(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spend_ledger = SpendLedger()
@@ -83,8 +95,13 @@ async def test_a_graph_with_two_model_calls_replies_with_the_last_and_counts_bot
     )
 
     first, second = (request["messages"] for request in requests)
-    assert response_messages == [message("assistant", "4")]
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=18, output_tokens=2)}
+    assert without_ids(response_messages) == without_ids(
+        [
+            message("assistant", "add 2 and 2"),
+            message("assistant", "4"),
+        ]
+    )
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (18, 2)}
     assert first[0]["content"] == "Be brief. Think step by step and write down your reasoning."
     assert second[0]["content"] == (
         "Be brief. Use the reasoning above and give only the final answer."
@@ -95,9 +112,67 @@ async def test_a_graph_with_two_model_calls_replies_with_the_last_and_counts_bot
     ]
 
 
+async def test_the_next_turn_sends_every_reply_of_the_earlier_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = fake_litellm(
+        monkeypatch,
+        litellm_reply("add 2 and 2"),
+        litellm_reply("4"),
+        litellm_reply("add 4 and 1"),
+        litellm_reply("5"),
+    )
+    session = await make_session(make_langgraph_agent(TWO_STEPS))
+
+    await session.run_turn("what is 2 + 2?")
+    await session.run_turn("and one more?")
+
+    assert requests[2]["messages"][1:] == [
+        {"role": "user", "content": "what is 2 + 2?"},
+        {"role": "assistant", "content": "add 2 and 2\n\n4"},
+        {"role": "user", "content": "and one more?"},
+    ]
+
+
+async def test_user_and_system_messages_that_a_node_adds_are_not_part_of_the_response() -> None:
+    agent = make_langgraph_agent("sample_graphs:build_adds_other_roles")
+
+    response_messages = await agent.run(
+        UNUSED_MODEL, [message("user", "hi")], spend_ledger=SpendLedger()
+    )
+
+    assert without_ids(response_messages) == without_ids([message("assistant", "the reply")])
+
+
+async def test_a_check_after_the_answer_does_not_set_the_context_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_litellm(
+        monkeypatch,
+        litellm_reply("Hello.", prompt_tokens=800, completion_tokens=20),
+        litellm_reply("yes", prompt_tokens=15, completion_tokens=1),
+    )
+    session = await make_session(make_langgraph_agent("sample_graphs:build_answers_then_checks"))
+
+    turn = await session.run_turn("hi")
+
+    answer_call, check_call = turn.model_calls
+    assert turn.response_messages[-1].id == answer_call.message_id != check_call.message_id
+    assert (await session._stored_session.get_conversation()).context_size == 820
+
+
+async def test_a_reply_that_the_graph_gives_no_id_gets_one() -> None:
+    agent = make_langgraph_agent("sample_graphs:build_without_message_ids")
+
+    [reply] = await agent.run(UNUSED_MODEL, [message("user", "hi")], spend_ledger=SpendLedger())
+
+    assert reply.id
+    assert reply.text == "the reply"
+
+
 def test_a_langgraph_agent_without_an_entrypoint_is_rejected() -> None:
     with pytest.raises(ValidationError, match=r"entrypoint\s+Field required"):
-        LangGraphAgent(instructions="Be brief.", model_name="small")  # type: ignore[call-arg]
+        LangGraphAgent(instructions="Be brief.", name="helper", model=SMALL)  # type: ignore[call-arg]
 
 
 def test_check_setup_rejects_an_entrypoint_that_cannot_be_loaded_naming_it() -> None:
@@ -142,7 +217,7 @@ async def test_the_reply_is_found_even_when_the_graph_removes_input_messages() -
 
     response_messages = await agent.run(UNUSED_MODEL, history, spend_ledger=spend_ledger)
 
-    assert response_messages == [message("assistant", "the reply")]
+    assert without_ids(response_messages) == without_ids([message("assistant", "the reply")])
 
 
 async def test_a_reply_whose_id_looks_like_an_input_id_is_still_found() -> None:
@@ -153,7 +228,7 @@ async def test_a_reply_whose_id_looks_like_an_input_id_is_still_found() -> None:
         UNUSED_MODEL, [message("user", "hi")], spend_ledger=spend_ledger
     )
 
-    assert response_messages == [message("assistant", "the reply")]
+    assert without_ids(response_messages) == without_ids([message("assistant", "the reply")])
 
 
 async def test_a_graph_whose_output_has_no_messages_list_fails_the_turn() -> None:
@@ -179,7 +254,7 @@ def test_the_chat_model_can_be_called_synchronously_and_totals_its_tokens() -> N
     reply = chat.invoke("hi")
 
     assert reply.content == "hi there"
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (10, 20)}
 
 
 def test_a_synchronous_call_without_text_keeps_the_tokens_it_cost(
@@ -196,25 +271,25 @@ def test_a_synchronous_call_without_text_keeps_the_tokens_it_cost(
     with pytest.raises(ModelFailedError, match="no text"):
         chat.invoke("hi")
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 def test_parallel_synchronous_calls_do_not_lose_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     spend_ledger = SpendLedger()
-    add = Usage.__add__
+    add = Spend.__add__
 
-    def slow_add(self: Usage, other: Usage) -> Usage:
+    def slow_add(self: Spend, other: Spend) -> Spend:
         time.sleep(0.001)  # widens the gap between reading the total and writing it back
         return add(self, other)
 
-    monkeypatch.setattr(Usage, "__add__", slow_add)
+    monkeypatch.setattr(Spend, "__add__", slow_add)
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "ok"})
     chat = ModelChat(model=model, instructions="Be brief.", spend_ledger=spend_ledger)
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _: chat.invoke("hi"), range(32)))
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=320, output_tokens=640)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (320, 640)}
 
 
 def test_a_global_langchain_cache_never_answers_for_the_chat_model() -> None:
@@ -235,8 +310,8 @@ def test_a_global_langchain_cache_never_answers_for_the_chat_model() -> None:
         set_llm_cache(None)
 
     assert replies == ["small", "large", "small"]
-    assert set(spend_ledger.spend) == {"gpt-4o-mini", "gpt-4o"}
-    assert spend_ledger.spend["gpt-4o-mini"].usage.input_tokens == 20
+    assert set(by_model(spend_ledger)) == {"gpt-4o-mini", "gpt-4o"}
+    assert by_model(spend_ledger)["gpt-4o-mini"].input_tokens == 20
 
 
 async def test_stop_sequences_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,8 +367,8 @@ async def test_a_node_written_the_common_sync_way_gets_its_reply_and_tokens() ->
 
     response_messages = await agent.run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
-    assert response_messages == [message("assistant", "sync ok")]
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
+    assert without_ids(response_messages) == without_ids([message("assistant", "sync ok")])
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (10, 20)}
 
 
 async def test_a_node_that_fails_after_a_model_call_keeps_the_tokens_it_spent() -> None:
@@ -304,19 +379,19 @@ async def test_a_node_that_fails_after_a_model_call_keeps_the_tokens_it_spent() 
     with pytest.raises(AgentFailedError, match=r"^Cannot run graph \(Caused by RuntimeError\)$"):
         await agent.run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (10, 20)}
 
 
 async def test_a_failed_turn_is_stored_with_the_tokens_spent_before_the_failure() -> None:
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "ok"})
     agent = make_langgraph_agent("sample_graphs:build_fails_after_a_call")
-    harness = make_harness(agent, models={"small": model})
-    session = await harness.create_session("helper")
+    session = await make_session(agent.model_copy(update={"model": model}))
 
     with pytest.raises(TurnFailedError):
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
-    assert await session.usage() == Usage(input_tokens=10, output_tokens=20)
+    spent = await session.spend()
+    assert (spent.input_tokens, spent.output_tokens) == (10, 20)
 
 
 async def test_a_graph_that_calls_the_model_but_adds_no_message_still_reports_its_tokens() -> None:
@@ -327,7 +402,7 @@ async def test_a_graph_that_calls_the_model_but_adds_no_message_still_reports_it
     with pytest.raises(AgentFailedError, match="it added no AI message"):
         await agent.run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=10, output_tokens=20)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (10, 20)}
 
 
 async def test_a_reply_without_text_fails_the_turn_with_its_tokens(
@@ -343,7 +418,7 @@ async def test_a_reply_without_text_fails_the_turn_with_its_tokens(
     ):
         await make_langgraph_agent().run(model, [message("user", "hi")], spend_ledger=spend_ledger)
 
-    assert usages(spend_ledger.spend) == {"gpt-4o": Usage(input_tokens=7, output_tokens=3)}
+    assert usages(by_model(spend_ledger)) == {"gpt-4o": (7, 3)}
 
 
 async def test_a_graph_that_adds_nothing_fails_even_when_the_history_has_an_ai_message() -> None:
@@ -371,10 +446,9 @@ async def test_the_agents_model_params_reach_the_request_over_the_models_own(
         litellm_model_id="openai/gpt-4o", litellm_params={"temperature": 1.0, "timeout": 30}
     )
     agent = make_langgraph_agent(model_params={"temperature": 0.1})
-    harness = make_harness(agent, models={"small": model})
-    session = await harness.create_session("helper")
+    session = await make_session(agent.model_copy(update={"model": model}))
 
-    await session.send_turn("hi")
+    await session.run_turn("hi")
 
     assert [(r["model"], r["temperature"], r["timeout"]) for r in requests] == [
         ("openai/gpt-4o", 0.1, 30)
@@ -386,30 +460,28 @@ async def test_a_param_the_model_does_not_support_fails_the_turn_instead_of_bein
         litellm_model_id="openai/o3-mini", litellm_params={"api_base": "http://127.0.0.1:9"}
     )
     agent = make_langgraph_agent(model_params={"temperature": 0.1})
-    harness = make_harness(agent, models={"small": model})
-    session = await harness.create_session("helper")
+    session = await make_session(agent.model_copy(update={"model": model}))
 
     with pytest.raises(TurnFailedError, match=r"\(Caused by UnsupportedParamsError\)$") as raised:
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
     assert "temperature" in str(raised.value.__cause__.__cause__)  # type: ignore[union-attr]
 
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
 async def test_provider_error_fails_the_turn_and_leaves_history_unchanged() -> None:
     refusal = AuthenticationError(message="bad key", llm_provider="openai", model="gpt-4o")
     model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": refusal})
-    harness = make_harness(make_langgraph_agent(), models={"small": model})
-    session = await harness.create_session("helper")
+    session = await make_session(make_langgraph_agent().model_copy(update={"model": model}))
 
     with pytest.raises(TurnFailedError, match=r"\(Caused by AuthenticationError\)$") as raised:
-        await session.send_turn("hi")
+        await session.run_turn("hi")
 
     assert "bad key" not in str(raised.value)
     assert "bad key" in str(raised.value.__cause__.__cause__)  # type: ignore[union-attr]
 
-    assert await session.history() == []
+    assert await session.messages() == []
 
 
 async def test_usage_is_reported_by_the_model_that_answered_each_call(
@@ -429,9 +501,9 @@ async def test_usage_is_reported_by_the_model_that_answered_each_call(
         spend_ledger=spend_ledger,
     )
 
-    assert usages(spend_ledger.spend) == {
-        "gpt-4o-mini-2024-07-18": Usage(input_tokens=7, output_tokens=3),
-        "gpt-4o-2024-08-06": Usage(input_tokens=11, output_tokens=3),
+    assert usages(by_model(spend_ledger)) == {
+        "gpt-4o-mini-2024-07-18": (7, 3),
+        "gpt-4o-2024-08-06": (11, 3),
     }
 
 
@@ -452,11 +524,11 @@ async def test_cost_is_reported_by_the_model_that_answered_each_call_and_summed(
         spend_ledger=spend_ledger,
     )
 
-    assert costs(spend_ledger.spend) == {
-        "gpt-4o-mini": Cost(usd=0.25),
-        "gpt-4o": Cost(usd=1.0),
+    assert costs(by_model(spend_ledger)) == {
+        "gpt-4o-mini": 0.25,
+        "gpt-4o": 1.0,
     }
-    assert sum((c for c in costs(spend_ledger.spend).values()), Cost()) == Cost(usd=1.25)
+    assert sum(c or 0.0 for c in costs(by_model(spend_ledger)).values()) == 1.25
 
 
 async def test_calls_of_one_model_add_up_and_an_unknown_cost_makes_that_model_unknown(
@@ -474,7 +546,7 @@ async def test_calls_of_one_model_add_up_and_an_unknown_cost_makes_that_model_un
         Model(litellm_model_id="openai/gpt-4o"), [message("user", "2+2")], spend_ledger=spend_ledger
     )
 
-    assert costs(spend_ledger.spend) == {"gpt-4o": Cost(usd=None)}
+    assert costs(by_model(spend_ledger)) == {"gpt-4o": None}
 
 
 async def test_a_failing_graph_keeps_the_cost_of_the_calls_it_made(
@@ -491,7 +563,7 @@ async def test_a_failing_graph_keeps_the_cost_of_the_calls_it_made(
             spend_ledger=spend_ledger,
         )
 
-    assert costs(spend_ledger.spend) == {"gpt-4o": Cost(usd=0.25)}
+    assert costs(by_model(spend_ledger)) == {"gpt-4o": 0.25}
 
 
 async def test_a_reply_that_cannot_be_read_keeps_its_cost_in_the_failed_run(
@@ -508,7 +580,7 @@ async def test_a_reply_that_cannot_be_read_keeps_its_cost_in_the_failed_run(
             spend_ledger=spend_ledger,
         )
 
-    assert costs(spend_ledger.spend) == {"gpt-4o": Cost(usd=0.25)}
+    assert costs(by_model(spend_ledger)) == {"gpt-4o": 0.25}
 
 
 @pytest.mark.parametrize(
@@ -542,3 +614,13 @@ def test_check_setup_accepts_a_graph_factory_with_the_chat_model_and_optional_to
     entrypoint: str,
 ) -> None:
     make_langgraph_agent(entrypoint).check_setup()
+
+
+async def test_an_entrypoint_can_be_given_as_a_function() -> None:
+    model = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "Hello"})
+    agent = make_langgraph_agent(sample_graphs.build_single)
+
+    agent.check_setup()
+    messages = await agent.run(model, [message("user", "hi")], spend_ledger=SpendLedger())
+
+    assert messages[-1].text == "Hello"
