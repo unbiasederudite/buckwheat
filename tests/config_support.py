@@ -7,8 +7,8 @@ from typing import Any
 VALID: dict[str, Any] = {
     "session_store": {"type": "in_memory"},
     "models": {
-        "small": {"litellm_model_id": "test/small"},
-        "large": {"litellm_model_id": "test/large", "litellm_params": {"temperature": 0.2}},
+        "small": {"litellm_id": "test/small"},
+        "large": {"litellm_id": "test/large", "litellm_params": {"temperature": 0.2}},
     },
     "agents": {
         "helper": {

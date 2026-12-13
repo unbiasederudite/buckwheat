@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.spend import Spend
+from buckwheat.model.spend import Spend
 
 
 def spent(tokens: int, usd: float | None) -> Spend:

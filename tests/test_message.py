@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
 
 CALL = ToolCallPart(tool_call_id="call-1", tool_name="add", arguments={"a": 2, "b": 3})
 RESULT = ToolResultPart(tool_call_id="call-1", text="5")

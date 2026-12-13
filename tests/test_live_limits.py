@@ -39,14 +39,14 @@ async def test_a_real_reply_cut_off_by_max_tokens_fails_the_turn_and_costs_what_
     short = agent(SINGLE, model_params={"temperature": 0, "max_tokens": 3})
     session = await open_session_of(tmp_path, short)
 
-    with pytest.raises(TurnFailedError, match="Cannot read reply: cut off by the token limit"):
+    with pytest.raises(TurnFailedError, match="Cannot read response: cut off by the token limit"):
         await session.run_turn("Write a long paragraph about the sea.")
 
     [failed] = (await session._stored_session.get_conversation()).turns
     [spend] = by_model(failed).values()
     assert spend.output_tokens == 3
     assert spend.cost_usd is not None
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_a_real_provider_timeout_fails_the_turn_without_a_stored_message(
@@ -61,8 +61,8 @@ async def test_a_real_provider_timeout_fails_the_turn_without_a_stored_message(
     with pytest.raises(TurnFailedError, match="Timeout"):
         await session.run_turn("Say hello.")
 
-    assert await session.messages() == []
-    assert (await session.spend()).input_tokens == 0
+    assert await session.get_messages() == []
+    assert (await session.get_spend()).input_tokens == 0
 
 
 async def test_the_model_call_limit_stops_a_real_tool_loop_and_a_larger_one_lets_it_finish(
@@ -72,9 +72,7 @@ async def test_the_model_call_limit_stops_a_real_tool_loop_and_a_larger_one_lets
     (tmp_path / "tight").mkdir()
     (tmp_path / "roomy").mkdir()
     tight = await open_session_of(tmp_path / "tight", agent(tools=["add"], max_model_calls=1))
-    with pytest.raises(
-        TurnFailedError, match="Cannot call model: 1 calls made in this Turn, the limit is 1"
-    ):
+    with pytest.raises(TurnFailedError, match="Cannot call model: 1 calls made, the limit is 1"):
         await tight.run_turn(prompt)
     [failed] = (await tight._stored_session.get_conversation()).turns
     assert failed.spend.input_tokens > 0  # the one call was paid for
@@ -133,9 +131,7 @@ async def test_the_call_limit_stops_a_real_model_that_keeps_retrying_a_failing_t
         tool_fields={"sleep_async": {"timeout": 0.1}},
     )
 
-    with pytest.raises(
-        TurnFailedError, match="Cannot call model: 3 calls made in this Turn, the limit is 3"
-    ):
+    with pytest.raises(TurnFailedError, match="Cannot call model: 3 calls made, the limit is 3"):
         await session.run_turn(
             "Call the sleep_async tool with seconds 5. If it fails, call it again. "
             "Keep trying until it returns a result; never give up."
@@ -143,7 +139,7 @@ async def test_the_call_limit_stops_a_real_model_that_keeps_retrying_a_failing_t
 
     [failed] = (await session._stored_session.get_conversation()).turns
     assert failed.spend.input_tokens > 0
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_a_summary_does_not_use_up_a_real_agents_single_call(tmp_path: Path) -> None:

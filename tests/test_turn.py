@@ -3,8 +3,9 @@
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.messages import Message, TextPart, ToolResultPart
-from buckwheat.spend import ModelCall, Spend
+from buckwheat.message import Message, TextPart, ToolResultPart
+from buckwheat.model.model_call import ModelCall
+from buckwheat.model.spend import Spend
 from buckwheat.turn import Turn
 from fakes import by_model, make_turn, tokens
 

@@ -1,41 +1,16 @@
-"""The CompactionRunner and the CompactionRequest it runs."""
+"""The CompactionRunner."""
 
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
 
-from buckwheat.compactors.base import Compactor
 from buckwheat.conversation import Conversation
 from buckwheat.exceptions import CompactorFailedError, describe_error
-from buckwheat.ledger import SpendLedger
 from buckwheat.logs import current_turn_fields, milliseconds_since
-from buckwheat.model import Model
+from buckwheat.session.compaction_request import CompactionRequest
 from buckwheat.session.stored_session import StoredSession
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class CompactionRequest:
-    """What one compaction works on."""
-
-    compactor: Compactor
-    """How the Conversation is shortened, and when."""
-
-    turn_model: Model
-    """The Model of the Turn."""
-
-    conversation: Conversation
-    """What the Session holds."""
-
-    spend_ledger: SpendLedger
-    """Where the tokens and cost are recorded."""
-
-    @property
-    def effective_model(self) -> Model:
-        """The Model the Compactor calls: its own, or the Turn's."""
-        return self.turn_model if self.compactor.model is None else self.compactor.model
 
 
 class CompactionRunner:
@@ -67,14 +42,13 @@ class CompactionRunner:
         try:
             if not request.compactor.should_compact(
                 conversation,
-                context_size=conversation.context_size,
                 context_window=request.turn_model.get_context_window(),
             ):
                 return conversation
             shortened = await request.compactor.compact(
                 conversation,
+                completion_runner=request.completion_runner,
                 model=request.effective_model,
-                spend_ledger=request.spend_ledger,
             )
             await self._stored_session.set_conversation(shortened)
         except asyncio.CancelledError:

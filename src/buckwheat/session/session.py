@@ -4,11 +4,12 @@ from collections.abc import Sequence
 
 from buckwheat.agents.base import Agent
 from buckwheat.logs import bind_session
-from buckwheat.messages import Message
+from buckwheat.message import Message
 from buckwheat.model import Model
+from buckwheat.model.spend import Spend
 from buckwheat.session.stored_session import StoredSession
-from buckwheat.session.turn_runner import TurnRequest, TurnRunner
-from buckwheat.spend import Spend
+from buckwheat.session.turn_request import TurnRequest
+from buckwheat.session.turn_runner import TurnRunner
 from buckwheat.tools.base import Tool
 from buckwheat.turn import Turn
 
@@ -30,7 +31,7 @@ class Session:
         """The id of the Session."""
         return self._stored_session.id
 
-    async def messages(self) -> list[Message]:
+    async def get_messages(self) -> list[Message]:
         """Get what was said: the Messages of the completed Turns, without any summary.
 
         Returns:
@@ -41,7 +42,7 @@ class Session:
         """
         return (await self._stored_session.get_conversation()).messages
 
-    async def spend(self) -> Spend:
+    async def get_spend(self) -> Spend:
         """Get what the Session spent on all its Turns.
 
         Returns:
@@ -63,7 +64,7 @@ class Session:
 
         Args:
             agent: The Agent that runs the Turn.
-            prompt: The user's message.
+            prompt: The text of the user's message.
             model: The Model to use; the Agent's if omitted.
             tools: The Tools to offer; the Agent's if omitted, none if empty.
 
@@ -77,6 +78,7 @@ class Session:
             TurnFailedError: If the Turn fails; it is stored first if it has a model call.
             asyncio.CancelledError: If cancelled; a Turn with a model call is stored first.
         """
+        request = TurnRequest(agent, prompt, model, tools)
         async with self._stored_session.claim():
             with bind_session(self.id):
-                return await self._turn_runner.run(TurnRequest(agent, prompt, model, tools))
+                return await self._turn_runner.run(request)

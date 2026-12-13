@@ -10,7 +10,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - A message object is named after its role: `user_message`, `response_messages`. An error's text is `error_message`, and an exception object is `error`.
 - A value with a unit names it: `input_tokens`, `max_result_chars`, `usd`. `timeout` is in seconds, and `context_window` and `context_size` are in tokens.
 - A limit on a count starts with `max_`: `max_model_calls`, `max_result_chars`.
-- A value whose role matters says it: `requested_model_id` was asked for, `offered_tool_names` were made available, and `answered_model_id` is the model that replied.
+- A value whose role matters says it: `requested_litellm_id` was asked for, `offered_tool_names` were made available, and `responded_model_id` is the model that responded. A `litellm_id` has the provider (`openai/gpt-4o`); a `model_id` does not (`gpt-4o`). In a record of calls, where nothing else is requested, plain `model_id` is enough.
 - A boolean field starts with `is_`: `is_error`.
 - Only fields passed to LiteLLM start with `litellm_`. Model arguments set by an Agent or a Compactor are `model_params`.
 - The async version of a method has an `a` in front: `complete` and `acomplete`.
@@ -27,7 +27,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Mark every method that overrides another with `@override`.
 - When a base class's public method does shared work, such as applying limits, it calls a private abstract method that plugins implement: `Agent.run` calls `_run`, and `Tool.call` calls `_call`. Otherwise plugins implement the public method itself.
 - A built-in plugin follows the [plugin rules](plugins.md). Its module is named after its `type`, and it registers itself under that name, such as `tools/python.py` for `"python"`.
-- An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin, such as `agents/langgraph.py` for LangGraph and LangChain. LiteLLM is imported only by `model.py`.
+- An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin, such as `agents/langgraph.py` for LangGraph and LangChain. LiteLLM is imported only by `model/`, which alone knows its formats.
 - `import buckwheat` loads neither LiteLLM nor any agent framework.
 - No module outside a plugin family's folder imports a built-in plugin.
 - A plugin family is a direct subclass of `Plugin` that names the package of its built-in plugins, as in `class Tool(Plugin, package_name="buckwheat.tools")`, and declares its `registry`.
@@ -43,6 +43,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - End a value's description, where needed, with `; None if …`, `; … if not set` (a setting) or `; … if omitted` (an argument).
 - Start a module's docstring with what the module holds, and a function's with a verb that matches its name: `get_…` gets, `list_…` lists.
 - Write a Pydantic field's docstring below the field, and the same for a type alias or constant in `__all__`.
+- Write a property's docstring as a noun phrase for its value, with no `Returns`.
 - Give every public method of a public class its own docstring.
 - Give private helpers no docstring; use a `#` comment for a reason. A private abstract method that plugin authors implement, such as `_run`, has one, ending with `@public`, so that the API reference shows it.
 - `scripts/build_api_docs.py` shows the real field types and defaults in the API reference. After upgrading pdoc or Pydantic, run `tests/test_api_docs.py`.
@@ -75,7 +76,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 ## Behavior to keep
 
 - A request's own `model` and `messages` always win over model parameters of the same name.
-- Record a call's spend before reading the reply's message, so that a bad reply still counts.
+- Record a call's spend before reading the response's message, so that a bad response still counts.
 - `Model` joins consecutive user messages, and consecutive assistant messages, in a request, because some providers reject them. The SessionStore keeps them separate.
 - The `summarize` Compactor wraps the old conversation in tags and then asks for a summary; without this, a model may continue the conversation instead.
 - `ModelChat`, the chat model of a LangGraph Agent, ignores LangChain's global cache, so that every call reaches the Model and is counted.

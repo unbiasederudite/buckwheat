@@ -14,15 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Changed
 
-- **Breaking:** many names changed, such as `SessionManager` to `Harness`, `Memory` to `SessionStore` and `send_turn` to `run_turn`. See the [API reference](https://unbiasederudite.github.io/buckwheat/).
-- **Breaking:** the configuration format changed: `memory` is now `session_store`, `model_name` is `model`, `tool_names` is `tools`, a tool's `path` is `function`, and compaction is set on each agent as `compactor`.
+- **Breaking:** many names changed, such as `SessionManager` to `Harness`, `Memory` to `SessionStore`, `send_turn` to `run_turn`, `history()` to `get_messages()` and `Part` to `MessagePart`. See the [API reference](https://unbiasederudite.github.io/buckwheat/).
+- **Breaking:** the configuration format changed: `memory` is now `session_store`, `model_name` is `model`, `litellm_model_id` is `litellm_id`, `tool_names` is `tools`, a tool's `path` is `function`, and compaction is set on each agent as `compactor`.
 - **Breaking:** a conversation no longer belongs to one agent: you pass the agent to each turn.
 - **Breaking:** custom agent, session store and compactor plugins must be updated. See [Plugins](docs/plugins.md).
-- **Breaking:** usage and cost are now one total, `spend`, and output tokens no longer include reasoning tokens.
+- **Breaking:** an Agent or Compactor now receives a `completion_runner` and a `model`, and makes its model calls with `completion_runner.run(CompletionRequest(model, instructions, messages, tools))`. It records each call and returns a `Completion` with the reply as `message` and the recorded `call`. `spend_ledger` is no longer passed and `SpendLedger` is gone, and `Model` no longer makes calls.
+- **Breaking:** a Compactor's `should_compact` no longer receives `context_size`: read `conversation.context_size`.
+- **Breaking:** usage and cost are now one total, `spend`, read with `get_spend()`, and output tokens no longer include reasoning tokens.
 - **Breaking:** the compaction summary is no longer part of the conversation's messages.
 - **Breaking:** failed and cancelled turns are stored only if a model replied, and without the error message.
 - **Breaking:** conversations stored by an earlier version must be converted.
-- **Breaking:** some log events, fields and logger names changed.
+- **Breaking:** some log events, fields and logger names changed, such as the fields `requested_model_id` and `answered_model_id` of `model_call_finished`, which are now `requested_litellm_id` and `responded_model_id`.
 
 ### Removed
 

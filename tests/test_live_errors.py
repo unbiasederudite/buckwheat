@@ -98,7 +98,7 @@ async def test_a_refused_request_names_what_is_wrong_and_costs_nothing(tmp_path:
         assert str(caught.value) == text
 
     assert await stored(session) == []
-    assert (await session.spend()).input_tokens == 0
+    assert (await session.get_spend()).input_tokens == 0
 
 
 async def test_an_unknown_session_is_named(tmp_path: Path) -> None:
@@ -156,7 +156,7 @@ async def test_a_reply_cut_off_by_the_token_limit_is_our_own_error(
 
     assert str(caught) == (
         "AgentFailedError: Cannot run graph "
-        "(Caused by ModelFailedError: Cannot read reply: cut off by the token limit)"
+        "(Caused by ModelFailedError: Cannot read response: cut off by the token limit)"
     )
     check_failed(caught, await stored(session), caplog, "ModelFailedError")
 
@@ -171,10 +171,10 @@ async def test_the_model_call_limit_is_our_own_error_and_the_call_made_is_paid_f
 
     assert str(caught) == (
         "AgentFailedError: Cannot run graph (Caused by ModelFailedError: "
-        "Cannot call model: 1 calls made in this Turn, the limit is 1)"
+        "Cannot call model: 1 calls made, the limit is 1)"
     )
     check_failed(caught, await stored(session), caplog, "ModelFailedError")
-    assert (await session.spend()).input_tokens > 0
+    assert (await session.get_spend()).input_tokens > 0
 
 
 async def test_a_provider_timeout_gives_only_its_class(

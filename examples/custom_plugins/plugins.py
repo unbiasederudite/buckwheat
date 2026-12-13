@@ -11,14 +11,15 @@ from buckwheat import (
     Agent,
     Compaction,
     Compactor,
+    CompletionRequest,
+    CompletionRunner,
     Conversation,
     Message,
+    MessagePart,
     Model,
-    Part,
     SessionBusyError,
     SessionNotFoundError,
     SessionStore,
-    SpendLedger,
     Tool,
     ToolCallPart,
     ToolFailedError,
@@ -34,22 +35,22 @@ class ToolLoopAgent(Agent):
     @override
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         added: list[Message] = []
         while True:
-            reply = await model.acomplete(
-                self.instructions, history + added, tools, spend_ledger=spend_ledger
+            completion = await completion_runner.arun(
+                CompletionRequest(model, self.instructions, messages + added, tools)
             )
+            reply = completion.message
             added.append(reply)
             calls = [part for part in reply.parts if isinstance(part, ToolCallPart)]
             if not calls:
                 return added
-            results: list[Part] = []
+            results: list[MessagePart] = []
             for call in calls:
                 results.append(await self._run_tool(call, tools))
             added.append(Message(role="tool", parts=results))
@@ -96,14 +97,16 @@ class KeepLastTurn(Compactor):
     """Keeps only the last Turn, and what the dropped Turns spent."""
 
     @override
-    def should_compact(
-        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
-    ) -> bool:
+    def should_compact(self, conversation: Conversation, *, context_window: int | None) -> bool:
         return len(conversation.turns) > 1
 
     @override
     async def _compact(
-        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+        self,
+        conversation: Conversation,
+        *,
+        completion_runner: CompletionRunner,
+        model: Model,
     ) -> Conversation:
         dropped = Conversation(compaction=conversation.compaction, turns=conversation.turns[:-1])
         return Conversation(

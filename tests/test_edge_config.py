@@ -13,7 +13,7 @@ from buckwheat.exceptions import ConfigError
 
 BASE: dict[str, Any] = {
     "session_store": {"type": "in_memory"},
-    "models": {"small": {"litellm_model_id": "test/small"}},
+    "models": {"small": {"litellm_id": "test/small"}},
     "agents": {"a": {"type": "fakes:EchoAgent", "instructions": "x", "model": "small"}},
     "tools": {"t": {"type": "python", "function": "tool_samples:add"}},
 }

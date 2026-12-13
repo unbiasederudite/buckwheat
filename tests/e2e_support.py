@@ -80,12 +80,12 @@ def make_config(
         "session_store": {"type": "in_memory"},
         "models": {
             "small": {
-                "litellm_model_id": "openai/gpt-4o-mini",
+                "litellm_id": "openai/gpt-4o-mini",
                 "litellm_params": litellm_params,
                 **window,
             },
             "large": {
-                "litellm_model_id": "openai/gpt-4o",
+                "litellm_id": "openai/gpt-4o",
                 "litellm_params": litellm_params,
                 **window,
             },

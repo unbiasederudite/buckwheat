@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from buckwheat.messages import ToolCallPart, ToolResultPart
+from buckwheat.message import ToolCallPart, ToolResultPart
 from buckwheat.model import Model
 from buckwheat.turn import Turn
 from e2e_support import SINGLE, TOOL_LOOP, TOOLS, session_from_config, tool_agent
@@ -52,10 +52,10 @@ def live_config(
     config: dict[str, Any] = {
         "session_store": {"type": "in_memory"},
         "models": {
-            "small": {"litellm_model_id": "openai/gpt-4o-mini", **fields},
-            "large": {"litellm_model_id": "openai/gpt-4o", **fields},
+            "small": {"litellm_id": "openai/gpt-4o-mini", **fields},
+            "large": {"litellm_id": "openai/gpt-4o", **fields},
             "bad_key": {
-                "litellm_model_id": "openai/gpt-4o-mini",
+                "litellm_id": "openai/gpt-4o-mini",
                 "litellm_params": {"api_key": "sk-not-a-real-key", "num_retries": 0},
                 **window,
             },

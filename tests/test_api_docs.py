@@ -75,7 +75,7 @@ def test_the_api_reference_shows_no_pydantic_internals(page: str, text: str) -> 
 @pytest.mark.parametrize(
     ("field", "line"),
     [
-        ("Model.litellm_model_id", "litellm_model_id : str"),
+        ("Model.litellm_id", "litellm_id : str"),
         ("Model.litellm_params", "litellm_params : dict[str, typing.Any] = {}"),
         ("Model.context_window", "context_window : int | None = None"),
         ("Agent.tools", "tools : list[ Tool ] = []"),
@@ -112,7 +112,7 @@ def test_every_public_field_shows_whether_it_is_required_its_default_and_a_descr
 
 
 def test_the_part_alias_is_shown_as_its_types(page: str) -> None:
-    assert "Part = TextPart | ToolCallPart | ToolResultPart " in visible_text(page)
+    assert "MessagePart = TextPart | ToolCallPart | ToolResultPart " in visible_text(page)
 
 
 def build_package(

@@ -2,8 +2,8 @@
 
 from pydantic import Field
 
-from buckwheat.messages import Message
-from buckwheat.spend import Spend
+from buckwheat.message import Message
+from buckwheat.model.spend import Spend
 from buckwheat.strict import StrictModel
 from buckwheat.turn import Turn
 

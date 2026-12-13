@@ -31,7 +31,7 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
     [tool_call] = named(caplog, "tool_call_finished")[:1]
     [finished] = named(caplog, "turn_finished")
     assert len(calls) >= 2  # the call that asks for the tool, and the answer
-    assert all("gpt-4o-mini" in c.answered_model_id for c in calls)  # type: ignore[attr-defined]
+    assert all("gpt-4o-mini" in c.responded_model_id for c in calls)  # type: ignore[attr-defined]
     assert all(c.input_tokens > 0 and c.cost_usd > 0 for c in calls)  # type: ignore[attr-defined]
     assert calls[-1].finish_reason == "stop"  # type: ignore[attr-defined]
     assert (tool_call.tool_name, tool_call.status) == ("add", "completed")  # type: ignore[attr-defined]
@@ -45,7 +45,7 @@ async def test_a_real_tool_turn_logs_its_model_calls_its_tool_call_and_its_total
         in {
             "buckwheat.session.turn_runner",
             "buckwheat.session.turn_saver",
-            "buckwheat.model",
+            "buckwheat.model.model",
             "buckwheat.tools.base",
         }
     ]

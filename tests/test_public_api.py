@@ -24,7 +24,7 @@ PUBLIC_NAMES = {
     # read what happened
     "Message",
     "ModelCall",
-    "Part",
+    "MessagePart",
     "Spend",
     "TextPart",
     "ToolCallPart",
@@ -47,9 +47,11 @@ PUBLIC_NAMES = {
     "SessionStore",
     "Compaction",
     "Model",
+    "Completion",
+    "CompletionRequest",
+    "CompletionRunner",
     "Plugin",
     "PluginRegistry",
-    "SpendLedger",
     "Tool",
     # print the logs
     "JsonFormatter",
@@ -123,12 +125,15 @@ async def test_plugins_written_with_the_public_names_run_a_conversation(
     third = await session.run_turn("once more")  # the first Turn is compacted away before it
 
     spent = first.spend + second.spend + third.spend
-    assert await session.spend() == spent
+    assert await session.get_spend() == spent
 
     assert [m.text for m in first.response_messages if m.role == "assistant"][-1] == "one"
     assert isinstance(first.response_messages[1].parts[0], buckwheat.ToolResultPart)
     assert first.response_messages[1].parts[0].text == "HI"
-    assert [m.text for m in await session.messages() if m.role == "user"] == ["again", "once more"]
+    assert [m.text for m in await session.get_messages() if m.role == "user"] == [
+        "again",
+        "once more",
+    ]
 
 
 async def test_the_sample_agent_gives_the_model_tool_errors_instead_of_failing_the_turn(

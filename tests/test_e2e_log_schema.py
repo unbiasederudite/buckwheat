@@ -39,8 +39,8 @@ TEXTS = {
     "turn_id",
     "agent_name",
     "tool_name",
-    "requested_model_id",
-    "answered_model_id",
+    "requested_litellm_id",
+    "responded_model_id",
     "status",
     "finish_reason",
     "exception",
@@ -56,7 +56,7 @@ async def test_every_event_has_its_level_its_fields_and_their_types(
 
     seen = {kind(event) for event in events}
     assert seen <= set(SCHEMA)
-    unseen = {"compaction_finished failed", "turn_saved failed", "session_deleted"}
+    unseen = {"compaction_finished failed", "turn_save_finished failed", "session_deleted"}
     assert set(SCHEMA) - seen == unseen
     for event in events:
         levels, fields = SCHEMA[kind(event)]

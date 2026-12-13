@@ -10,7 +10,7 @@ from pydantic import AllowInfNan, Strict, ValidationError
 from pydantic.fields import FieldInfo
 
 import buckwheat
-from buckwheat.messages import Message, TextPart
+from buckwheat.message import Message, TextPart
 from buckwheat.strict import StrictModel
 from buckwheat.turn import Turn
 

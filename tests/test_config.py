@@ -12,14 +12,14 @@ from buckwheat.compactors.base import Compactor
 from buckwheat.compactors.summarize import SummarizeCompactor
 from buckwheat.config import Config, load_config
 from buckwheat.exceptions import ConfigError
-from buckwheat.messages import ToolResultPart
+from buckwheat.message import ToolResultPart
 from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.tools.python import PythonTool
 from config_support import VALID, write_config
 from fakes import (
     EchoAgent,
     fake_litellm,
-    litellm_reply,
+    litellm_response,
     litellm_tool_call,
     make_session,
     start_session,
@@ -37,7 +37,7 @@ def test_valid_file_loads_with_agents_and_session_store(tmp_path: Path) -> None:
     config = load_config(write_config(tmp_path, VALID))
 
     assert isinstance(config.agents["helper"], EchoAgent)
-    assert config.models["large"].litellm_model_id == "test/large"
+    assert config.models["large"].litellm_id == "test/large"
     assert config.models["large"].litellm_params == {"temperature": 0.2}
     assert config.models["small"].litellm_params == {}
     assert config.agents["helper"].model == config.models["small"]
@@ -130,7 +130,7 @@ def test_a_value_in_the_wrong_place_is_named_but_never_echoed(tmp_path: Path) ->
 
 
 def test_a_model_entry_with_an_unknown_key_fails_at_load_naming_it(tmp_path: Path) -> None:
-    models = {"small": {"litellm_model_id": "test/small", "litellm_prams": {}}}
+    models = {"small": {"litellm_id": "test/small", "litellm_prams": {}}}
 
     with pytest.raises(ConfigError, match=r"models\.small\.litellm_prams"):
         load_config(write_config(tmp_path, {**VALID, "models": models}))
@@ -143,7 +143,7 @@ async def test_harness_built_from_a_config_file_runs_a_turn(tmp_path: Path) -> N
     turn = await session.run_turn("hi")
 
     assert turn.response_messages[0].text == "echo: hi"
-    spent = await session.spend()
+    spent = await session.get_spend()
     assert (spent.input_tokens, spent.output_tokens) == (10, 5)
 
 
@@ -223,7 +223,7 @@ async def test_config_using_the_langgraph_agent_runs_a_turn_with_a_mocked_model(
         "session_store": {"type": "in_memory"},
         "models": {
             "small": {
-                "litellm_model_id": "openai/gpt-4o",
+                "litellm_id": "openai/gpt-4o",
                 "litellm_params": {"mock_response": "hi from mock"},
             }
         },
@@ -261,7 +261,7 @@ async def test_the_example_config_file_builds_a_working_harness(
 
     assert set(config.agents) == {"simple_agent"}
     session = await start_session(harness, config.agents["simple_agent"])
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_the_example_agent_runs_a_turn_with_a_mocked_model(example_config: Config) -> None:
@@ -280,7 +280,7 @@ async def test_the_example_agent_runs_a_turn_with_a_mocked_model(example_config:
 async def test_the_example_agent_answers_a_turn_that_offers_no_tools(
     monkeypatch: pytest.MonkeyPatch, example_config: Config
 ) -> None:
-    requests = fake_litellm(monkeypatch, litellm_reply("Hello."))
+    requests = fake_litellm(monkeypatch, litellm_response("Hello."))
     session = await start_session(
         build_harness(example_config), example_config.agents["simple_agent"]
     )
@@ -296,7 +296,9 @@ async def test_the_example_agent_runs_its_tool_with_a_mocked_model(
 ) -> None:
     call = litellm_tool_call("c1", "current_time", '{"timezone": "Europe/Kyiv"}')
     fake_litellm(
-        monkeypatch, litellm_reply(None, tool_calls=[call]), litellm_reply("It is 14:05 in Kyiv.")
+        monkeypatch,
+        litellm_response(None, tool_calls=[call]),
+        litellm_response("It is 14:05 in Kyiv."),
     )
     session = await start_session(
         build_harness(example_config), example_config.agents["simple_agent"]
@@ -372,8 +374,8 @@ COMPACTOR = {
 
 
 def with_compactor(compactor: dict[str, Any], **models: Any) -> dict[str, Any]:
-    window = {"litellm_model_id": "test/small", "context_window": 8000}
-    known = {"small": window, "large": {**window, "litellm_model_id": "test/large"}}
+    window = {"litellm_id": "test/small", "context_window": 8000}
+    known = {"small": window, "large": {**window, "litellm_id": "test/large"}}
     agents = {name: {**entry, "compactor": compactor} for name, entry in VALID["agents"].items()}
     return {**VALID, "models": {**known, **models}, "agents": agents}
 

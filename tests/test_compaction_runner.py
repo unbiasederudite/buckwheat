@@ -5,9 +5,9 @@ import asyncio
 import pytest
 
 from buckwheat.exceptions import CompactorFailedError, ModelFailedError
-from buckwheat.ledger import SpendLedger
-from buckwheat.model import Model
-from buckwheat.session.compaction_runner import CompactionRequest, CompactionRunner
+from buckwheat.model import CompletionRunner, Model
+from buckwheat.session.compaction_request import CompactionRequest
+from buckwheat.session.compaction_runner import CompactionRunner
 from buckwheat.session.stored_session import StoredSession
 from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.turn import Turn
@@ -26,12 +26,17 @@ async def compact(
     store: InMemorySessionStore,
     turns: list[Turn],
     model: Model = SMALL,
-    spend_ledger: SpendLedger | None = None,
+    completion_runner: CompletionRunner | None = None,
 ) -> list[str]:
     session_id = await open_session(store, turns)
     runner = CompactionRunner(StoredSession(store, session_id))
     conversation = await store.get_conversation(session_id)
-    request = CompactionRequest(compactor, model, conversation, spend_ledger or SpendLedger())
+    request = CompactionRequest(
+        conversation=conversation,
+        compactor=compactor,
+        completion_runner=completion_runner or CompletionRunner(),
+        turn_model=model,
+    )
     kept = await runner.compact(request)
     return [message.text for message in kept.context]
 
@@ -71,7 +76,7 @@ async def test_it_calls_the_compactions_own_model_with_its_params_if_one_is_name
     await compact(compactor, InMemorySessionStore(), [make_turn("a")], model=SMALL)
 
     [used] = compactor.compacted_with
-    assert used.litellm_model_id == LARGE.litellm_model_id
+    assert used.litellm_id == LARGE.litellm_id
     assert used.litellm_params["temperature"] == 0.9
 
 
@@ -81,7 +86,7 @@ async def test_it_calls_the_turns_model_if_the_compaction_names_none() -> None:
     await compact(compactor, InMemorySessionStore(), [make_turn("a")], model=SMALL)
 
     [used] = compactor.compacted_with
-    assert used.litellm_model_id == SMALL.litellm_model_id
+    assert used.litellm_id == SMALL.litellm_id
 
 
 async def test_it_raises_a_compaction_error_with_the_cause_and_keeps_the_turns_if_it_fails() -> (
@@ -89,7 +94,7 @@ async def test_it_raises_a_compaction_error_with_the_cause_and_keeps_the_turns_i
 ):
     store = InMemorySessionStore()
     turns = [make_turn("a")]
-    compactor = FakeCompactor(after_turns=1, error=ModelFailedError("Cannot read reply"))
+    compactor = FakeCompactor(after_turns=1, error=ModelFailedError("Cannot read response"))
 
     with pytest.raises(CompactorFailedError, match="Cannot compact conversation") as raised:
         await compact(compactor, store, turns)
@@ -119,6 +124,6 @@ async def test_the_kept_turns_are_stored_as_they_were() -> None:
     conversation = await store.get_conversation(session_id)
     compactor = FakeCompactor(after_turns=4, keep=1)
 
-    await runner.compact(CompactionRequest(compactor, SMALL, conversation, SpendLedger()))
+    await runner.compact(CompactionRequest(conversation, compactor, CompletionRunner(), SMALL))
 
     assert (await store.get_conversation(session_id)).turns == turns[-1:]

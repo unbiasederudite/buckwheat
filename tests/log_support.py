@@ -31,7 +31,7 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
     "turn_finished": (
         {"info", "warning"},
         {
-            "requested_model_id",
+            "requested_litellm_id",
             "offered_tool_names",
             "status",
             "duration_ms",
@@ -41,14 +41,14 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
             "cost_usd",
         },
     ),
-    "turn_saved": ({"debug", "info"}, {"status", "duration_ms"}),
-    "turn_saved failed": ({"warning"}, {"status", "duration_ms"}),
+    "turn_save_finished": ({"debug", "info"}, {"status", "duration_ms"}),
+    "turn_save_finished failed": ({"warning"}, {"status", "duration_ms"}),
     "model_call_finished": (
         {"debug"},
         {
             "status",
-            "requested_model_id",
-            "answered_model_id",
+            "requested_litellm_id",
+            "responded_model_id",
             "input_tokens",
             "output_tokens",
             "reasoning_tokens",
@@ -57,7 +57,7 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
             "finish_reason",
         },
     ),
-    "model_call_finished failed": ({"warning"}, {"status", "requested_model_id", "duration_ms"}),
+    "model_call_finished failed": ({"warning"}, {"status", "requested_litellm_id", "duration_ms"}),
     "tool_call_finished": ({"debug", "warning"}, {"status", "tool_name", "duration_ms"}),
     "compaction_finished": (
         {"info"},

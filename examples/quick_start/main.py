@@ -19,7 +19,7 @@ async def main() -> None:
     follow_up = await session.run_turn(agent, "What did I just ask you?")
     print(follow_up.response_messages[-1].text)
 
-    print(await session.spend())
+    print(await session.get_spend())
 
 
 if __name__ == "__main__":

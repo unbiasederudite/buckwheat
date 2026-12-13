@@ -8,7 +8,7 @@ How to use the library once it's set up. To set it up, follow the [quick start](
 - `await session.run_turn(agent, prompt)` runs one Turn with the Agent, such as `config.agents["simple_agent"]`, and returns a `Turn`. Its `response_messages` hold the reply; the last one's `text` is the answer.
 - A Session doesn't have an Agent: you say which one runs each Turn. Each Turn records the Agent's name in `turn.agent_name`, and nothing stops you from using another Agent in the same Session.
 - To use another Model or other Tools for one Turn, pass a `Model` as `model` or a list of `Tool`s as `tools` to `run_turn`. An empty list means no Tools.
-- `await session.messages()` returns what was said: the Messages of the Turns, without failed ones. After a compaction, only the kept and later Turns are there.
+- `await session.get_messages()` returns what was said: the Messages of the Turns, without failed ones. After a compaction, only the kept and later Turns are there.
 
 ## Setting up in code
 
@@ -23,7 +23,7 @@ from buckwheat.tools.python import PythonTool
 agent = LangGraphAgent(
     name="simple_agent",
     instructions="You are a helpful assistant.",
-    model=Model(litellm_model_id="openai/gpt-4o-mini"),
+    model=Model(litellm_id="openai/gpt-4o-mini"),
     tools=[PythonTool(function=current_time)],  # a function, or "module:function"
     entrypoint=build_graph,  # a function, or "module:function"
 )
@@ -33,9 +33,9 @@ session = await harness.create_session()
 
 ## Tokens and cost
 
-- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that answered, such as `gpt-4o-mini-2024-07-18`.
+- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that responded, without the provider, such as `gpt-4o-mini-2024-07-18`.
 - `output_tokens` is what the model wrote, without `reasoning_tokens`, what it used to think first. Providers bill both, so add them to compare with a bill.
-- `await session.spend()` adds up all the Session's Turns, including failed and compacted ones.
+- `await session.get_spend()` adds up all the Session's Turns, including failed and compacted ones.
 - `cost_usd` is LiteLLM's estimate in US dollars, or `None` if any of the calls couldn't be priced.
 
 ## Errors
@@ -50,7 +50,7 @@ Loading the configuration and holding conversations can raise these errors. All 
 | `SessionBusyError` | The Session is already running a Turn. |
 | `TurnFailedError` | A Turn failed after it started. The error that caused it is in `__cause__`. |
 
-- A Turn also fails if a model's reply is empty, cut off or withheld, or if the Agent goes over `max_model_calls`.
+- A Turn also fails if a model's response is empty, cut off or withheld, or if the Agent goes over `max_model_calls`.
 - A failed or cancelled Turn is stored only if a model replied during it, for what it spent: with `is_failed` true, without `response_messages` and without the error, which you get from the raised exception and the log. A cancelled one raises `asyncio.CancelledError` again.
 - **Tools aren't undone.** If a Turn fails after a Tool ran, sending the message again can repeat the Tool's action.
 - The `TurnFailedError` message shows only the type of a `ConfigError` or of an error from outside the library, not its text.
@@ -71,7 +71,7 @@ The Agent's `entrypoint` is the function that builds the graph, or its path: `bu
 
 - **An Agent holds its Compactor.** Set it in the Agent's `compactor` entry, or pass `compactor=` when you create the Agent in code.
 - **Compaction permanently replaces older Turns.** With `summarize`, a short record takes their place: their messages, tool results and per-Turn tokens and cost are lost, and the Session's totals are kept. If you need the original messages, store them yourself. [Why](adr/0004-compaction-replaces-turns.md).
-- After a `summarize` compaction, the model gets the summary first: a user message wrapped in `<conversation_summary>` tags. `session.messages()` doesn't include it.
+- After a `summarize` compaction, the model gets the summary first: a user message wrapped in `<conversation_summary>` tags. `session.get_messages()` doesn't include it.
 - The size of the context comes from the model's latest replies in a Turn with no tool result between them: the input tokens of the call that wrote the first, plus the output tokens of the calls that wrote them all. In most graphs that is one call. A message your code writes isn't counted until a model reply reads it, and a Turn with no reply from a model, such as a fixed refusal, leaves the size as it was.
 - Send the model all the messages and leave shortening to compaction. If your graph trims or summarizes them itself, the size is that of the shortened request, so compaction may never run while the stored conversation keeps growing.
 - Compaction can't prevent every context overflow, for example when a single message or Turn is too long.
@@ -100,12 +100,12 @@ logging.getLogger("LiteLLM").setLevel("WARNING")  # LiteLLM's DEBUG logs contain
 | `session_created` | A Session was created |
 | `session_deleted` | A Session was deleted |
 | `turn_finished` | A Turn ran and ended, stored or not |
-| `turn_saved` | A Turn was stored |
+| `turn_save_finished` | A Turn was stored |
 | `compaction_finished` | A compaction ended |
 | `model_call_finished` | A model call ended |
 | `tool_call_finished` | A tool call ended |
 
-- Each `_finished` event and `turn_saved` has a `status`: `completed`, `failed` or `cancelled`.
+- Each `_finished` event has a `status`: `completed`, `failed` or `cancelled`.
 - `INFO` shows startup, Sessions, Turns and compactions. `DEBUG` adds model and tool calls that didn't fail, and Turns that were stored. Failures are `WARNING` and include the traceback.
 - Events during a Turn also have `session_id`, `turn_id` and `agent_name`.
 

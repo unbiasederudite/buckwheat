@@ -37,7 +37,7 @@ class TurnSaver:
             await self._stored_session.add_turn(turn)
         except asyncio.CancelledError:
             logger.info(
-                "turn_saved",
+                "turn_save_finished",
                 extra={
                     **current_turn_fields(),
                     "status": "cancelled",
@@ -47,7 +47,7 @@ class TurnSaver:
             raise
         except Exception as error:
             logger.warning(
-                "turn_saved",
+                "turn_save_finished",
                 extra={
                     **current_turn_fields(),
                     "status": "failed",
@@ -57,7 +57,7 @@ class TurnSaver:
             )
             raise
         logger.debug(
-            "turn_saved",
+            "turn_save_finished",
             extra={
                 **current_turn_fields(),
                 "status": "completed",

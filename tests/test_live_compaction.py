@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.messages import Message
+from buckwheat.message import Message
 from e2e_support import SINGLE
 from fakes import SUMMARY_INSTRUCTIONS, AgentSession
 from live_support import LIVE, example_config, open_config_session, tool_calls
@@ -65,8 +65,8 @@ async def send_until_it_fails(session: AgentSession) -> tuple[TurnFailedError, l
     Returns the error, and the history and the input tokens spent just before the failed Turn.
     """
     for n in range(12):
-        before = await session.messages()
-        spent = (await session.spend()).input_tokens
+        before = await session.get_messages()
+        spent = (await session.get_spend()).input_tokens
         try:
             await session.run_turn(f"Reply with the single word: w{n}.")
         except TurnFailedError as error:
@@ -101,7 +101,7 @@ async def test_a_conversation_shorter_than_the_kept_turns_is_never_summarized(
     firsts = await filler(session, ["one", "two", "three", "four"])
 
     assert not any(f.startswith(TAG) for f in firsts)
-    assert len(await session.messages()) == 10
+    assert len(await session.get_messages()) == 10
 
 
 async def test_a_window_the_chat_never_fills_never_summarizes(tmp_path: Path) -> None:
@@ -144,7 +144,7 @@ async def test_the_usage_of_summarized_turns_stays_in_the_session_total(tmp_path
     await filler(session, ["one", "two", "three", "four"])
 
     conversation = await session._stored_session.get_conversation()
-    total = await session.spend()
+    total = await session.get_spend()
 
     assert conversation.context[0].text.startswith(TAG)
     assert conversation.compaction is not None
@@ -194,8 +194,8 @@ async def test_a_summary_cut_off_by_max_tokens_fails_the_turn_and_loses_nothing(
 
     assert str(error).startswith("CompactorFailedError: Cannot compact conversation (Caused by ")
     assert "cut off by the token limit" in str(error)
-    assert await session.messages() == before
-    assert (await session.spend()).input_tokens > spent  # the summary call was billed
+    assert await session.get_messages() == before
+    assert (await session.get_spend()).input_tokens > spent  # the summary call was billed
 
 
 async def test_a_summarizer_the_provider_refuses_fails_the_turn_with_a_labelled_error(
@@ -208,14 +208,14 @@ async def test_a_summarizer_the_provider_refuses_fails_the_turn_with_a_labelled_
 
     assert str(error).startswith("CompactorFailedError: Cannot compact conversation (Caused by ")
     assert "BadRequestError" in str(error)
-    assert await session.messages() == before
+    assert await session.get_messages() == before
 
 
 async def test_a_model_the_library_does_not_know_fails_fast_without_a_window(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     data = example_config(compactor=summarize())
-    data["models"]["small"]["litellm_model_id"] = "openai/gpt-4o-mini-not-a-real-model"
+    data["models"]["small"]["litellm_id"] = "openai/gpt-4o-mini-not-a-real-model"
     data["agents"]["assistant"]["entrypoint"] = SINGLE
     data["agents"]["assistant"]["tools"] = []
     session = await open_config_session(tmp_path, data)
@@ -226,4 +226,4 @@ async def test_a_model_the_library_does_not_know_fails_fast_without_a_window(
         await session.run_turn("Say hi.")
     assert "Missing 'context_window'" in caplog.text
 
-    assert (await session.spend()).input_tokens == 0
+    assert (await session.get_spend()).input_tokens == 0

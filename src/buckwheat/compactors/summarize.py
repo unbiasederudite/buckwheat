@@ -8,9 +8,8 @@ from pydantic_core import to_json
 from buckwheat.compactors.base import Compactor
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import ConfigError
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
-from buckwheat.model import Model
+from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import CompletionRequest, CompletionRunner, Model
 from buckwheat.turn import Turn
 
 _ASK_FOR_SUMMARY = "Write the summary of the conversation above."
@@ -30,25 +29,26 @@ class SummarizeCompactor(Compactor):
     """The number of latest completed Turns to keep unchanged."""
 
     @override
-    def should_compact(
-        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
-    ) -> bool:
+    def should_compact(self, conversation: Conversation, *, context_window: int | None) -> bool:
         if context_window is None:
             msg = "Missing 'context_window': unknown for the Turn's Model"
             raise ConfigError(msg)
+        context_size = conversation.context_size
         if context_size is None or context_size < self.threshold * context_window:
             return False
         return len(_completed_indexes(conversation.turns)) > self.keep_recent_turns
 
     @override
     async def _compact(
-        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+        self, conversation: Conversation, *, completion_runner: CompletionRunner, model: Model
     ) -> Conversation:
         cut = _completed_indexes(conversation.turns)[-self.keep_recent_turns]
         replaced = Conversation(compaction=conversation.compaction, turns=conversation.turns[:cut])
         transcript = Message(role="user", parts=[TextPart(text=_transcript(replaced.context))])
-        reply = await model.acomplete(self.instructions, [transcript], spend_ledger=spend_ledger)
-        text = f"<conversation_summary>\n{reply.text}\n</conversation_summary>"
+        completion = await completion_runner.arun(
+            CompletionRequest(model, self.instructions, [transcript])
+        )
+        text = f"<conversation_summary>\n{completion.message.text}\n</conversation_summary>"
         summary = Message(role="user", parts=[TextPart(text=text)])
         compaction = Compaction(summary=summary, spend=replaced.spend)
         return Conversation(compaction=compaction, turns=conversation.turns[cut:])
@@ -58,8 +58,8 @@ def _completed_indexes(turns: list[Turn]) -> list[int]:
     return [index for index, turn in enumerate(turns) if not turn.is_failed]
 
 
-def _transcript(history: list[Message]) -> str:
-    lines = "\n".join(line for message in history for line in _lines(message))
+def _transcript(messages: list[Message]) -> str:
+    lines = "\n".join(line for message in messages for line in _lines(message))
     return f"<conversation>\n{lines}\n</conversation>\n\n{_ASK_FOR_SUMMARY}"
 
 

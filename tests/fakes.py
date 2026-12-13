@@ -16,13 +16,14 @@ from buckwheat.compactors.base import Compactor
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import ConfigError
 from buckwheat.harness import Harness
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart
-from buckwheat.model import Model
+from buckwheat.message import Message, TextPart
+from buckwheat.model import CompletionRunner, Model
+from buckwheat.model.model_call import ModelCall
+from buckwheat.model.model_call_ledger import ModelCallLedger
+from buckwheat.model.spend import Spend
 from buckwheat.session import Session
 from buckwheat.session_stores.base import SessionStore
 from buckwheat.session_stores.in_memory import InMemorySessionStore
-from buckwheat.spend import ModelCall, Spend
 from buckwheat.tools.base import Tool
 from buckwheat.turn import Turn
 
@@ -51,8 +52,8 @@ def without_ids(messages: list[Message]) -> list[Message]:
     return [message.model_copy(update={"id": ""}) for message in messages]
 
 
-def by_model(record: Turn | SpendLedger) -> dict[str, Spend]:
-    """Add up the model calls of a Turn or a ledger by the model that answered."""
+def by_model(record: Turn | CompletionRunner) -> dict[str, Spend]:
+    """Add up the model calls of a Turn or a runner by the model that answered."""
     totals: dict[str, Spend] = {}
     for call in record.model_calls:
         totals[call.model_id] = totals.get(call.model_id, Spend()) + call.spend
@@ -88,9 +89,14 @@ def make_turn(text: str = "hi", cost_usd: float | None = 0.0) -> Turn:
     )
 
 
-def _reply(text: str, model: Model, spend_ledger: SpendLedger) -> list[Message]:
+def ledger_of(completion_runner: CompletionRunner) -> ModelCallLedger:
+    """Get the ledger inside a CompletionRunner: a fake Agent records spend without a call."""
+    return completion_runner._model_call_ledger
+
+
+def _reply(text: str, completion_runner: CompletionRunner, model: Model) -> list[Message]:
     """A reply that the requested Model answered, recorded in the spend ledger."""
-    spend_ledger.record(model.litellm_model_id, "reply", FAKE_SPEND)
+    ledger_of(completion_runner).record(model.litellm_id, "reply", FAKE_SPEND)
     message = Message(id="reply", role="assistant", parts=[TextPart(text=text)])
     return [message]
 
@@ -124,14 +130,13 @@ class ReturningAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.spent.items():
-            spend_ledger.record(model_id, "other", spend)
+            ledger_of(completion_runner).record(model_id, "other", spend)
         return self.response  # type: ignore[no-any-return]
 
 
@@ -140,13 +145,12 @@ class EchoAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
-        return _reply(f"echo: {history[-1].text}", model, spend_ledger)
+        return _reply(f"echo: {messages[-1].text}", completion_runner, model)
 
 
 class SilentAgent(Agent):
@@ -154,11 +158,10 @@ class SilentAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         return [Message(role="assistant", parts=[TextPart(text="silent")])]
 
@@ -168,13 +171,12 @@ class ShoutAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
-        return _reply(history[-1].text.upper(), model, spend_ledger)
+        return _reply(messages[-1].text.upper(), completion_runner, model)
 
 
 @dataclass(frozen=True)
@@ -182,7 +184,7 @@ class Call:
     """One call received by a RecordingAgent."""
 
     model: Model
-    history: list[Message]
+    messages: list[Message]
     tools: Mapping[str, Tool]
 
 
@@ -203,20 +205,19 @@ class TimeoutRaisingTool(Tool):
 
 
 class RecordingAgent(Agent):
-    """An Agent that echoes and records the Model and the history it was given."""
+    """An Agent that echoes and records the Model and the messages it was given."""
 
     calls: list[Call] = Field(default_factory=list)
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
-        self.calls.append(Call(model=model, history=history, tools=tools))
-        return _reply(f"echo: {history[-1].text}", model, spend_ledger)
+        self.calls.append(Call(model=model, messages=messages, tools=tools))
+        return _reply(f"echo: {messages[-1].text}", completion_runner, model)
 
 
 class AnsweredByAgent(Agent):
@@ -226,14 +227,13 @@ class AnsweredByAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.answered.items():
-            spend_ledger.record(model_id, "other", spend)
+            ledger_of(completion_runner).record(model_id, "other", spend)
         message = Message(role="assistant", parts=[TextPart(text="ok")])
         return [message]
 
@@ -248,14 +248,13 @@ class FailingAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.spent.items():
-            spend_ledger.record(model_id, "other", spend)
+            ledger_of(completion_runner).record(model_id, "other", spend)
         raise self.error
 
 
@@ -266,17 +265,16 @@ class FailsOnceAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         if not self.failures:
             self.failures.append(True)
             msg = "bug"
             raise RuntimeError(msg)
-        return _reply(f"echo: {history[-1].text}", model, spend_ledger)
+        return _reply(f"echo: {messages[-1].text}", completion_runner, model)
 
 
 class BlockingAgent(Agent):
@@ -290,17 +288,16 @@ class BlockingAgent(Agent):
 
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         for model_id, spend in self.spent.items():
-            spend_ledger.record(model_id, "other", spend)
+            ledger_of(completion_runner).record(model_id, "other", spend)
         self.started.put_nowait(None)
         await self.release.wait()
-        return _reply(f"echo: {history[-1].text}", model, spend_ledger)
+        return _reply(f"echo: {messages[-1].text}", completion_runner, model)
 
 
 class FakeCompactor(Compactor):
@@ -320,19 +317,17 @@ class FakeCompactor(Compactor):
     calls: list[tuple[int | None, Conversation, int | None]] = Field(default_factory=list)
     compacted_with: list[Model] = Field(default_factory=list)
 
-    def should_compact(
-        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
-    ) -> bool:
-        self.calls.append((context_window, conversation, context_size))
+    def should_compact(self, conversation: Conversation, *, context_window: int | None) -> bool:
+        self.calls.append((context_window, conversation, conversation.context_size))
         if self.trigger_error is not None:
             raise self.trigger_error
         return len(conversation.turns) + (conversation.compaction is not None) >= self.after_turns
 
     async def _compact(
-        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+        self, conversation: Conversation, *, completion_runner: CompletionRunner, model: Model
     ) -> Conversation:
         self.compacted_with.append(model)
-        spend_ledger.record("summarizer", "summary", SUMMARY_SPEND)
+        ledger_of(completion_runner).record("summarizer", "summary", SUMMARY_SPEND)
         if self.error is not None:
             raise self.error
         replaced = Conversation(
@@ -346,13 +341,11 @@ class FakeCompactor(Compactor):
 class DropCompactor(Compactor):
     """A Compactor that makes no model call and keeps only the last Turn."""
 
-    def should_compact(
-        self, conversation: Conversation, *, context_size: int | None, context_window: int | None
-    ) -> bool:
+    def should_compact(self, conversation: Conversation, *, context_window: int | None) -> bool:
         return len(conversation.turns) > 1
 
     async def _compact(
-        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+        self, conversation: Conversation, *, completion_runner: CompletionRunner, model: Model
     ) -> Conversation:
         return Conversation(turns=conversation.turns[-1:])
 
@@ -365,8 +358,8 @@ class BrokenSetupCompactor(FakeCompactor):
         raise ConfigError(msg)
 
 
-SMALL = Model(litellm_model_id="test/small")
-LARGE = Model(litellm_model_id="test/large", litellm_params={"temperature": 0.2})
+SMALL = Model(litellm_id="test/small")
+LARGE = Model(litellm_id="test/large", litellm_params={"temperature": 0.2})
 HELPER = EchoAgent(instructions="Be brief.", name="helper", model=SMALL)
 
 
@@ -439,13 +432,13 @@ def litellm_tool_call(
     return SimpleNamespace(id=tool_call_id, function=function)
 
 
-def litellm_reply(
+def litellm_response(
     text: Any = "ok",
     prompt_tokens: int = 7,
     completion_tokens: int = 3,
     usage: Any = None,
     tool_calls: list[SimpleNamespace] | None = None,
-    answered_model: str | None = None,
+    responded_model: str | None = None,
     response_cost: float | None = None,
     finish_reason: str = "stop",
 ) -> SimpleNamespace:
@@ -457,7 +450,10 @@ def litellm_reply(
     """
     hidden_params: dict[str, Any] = {"response_cost": response_cost}
     usage = usage or SimpleNamespace(
-        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, prompt_tokens_details=None
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        prompt_tokens_details=None,
+        completion_tokens_details=None,
     )
     choice = SimpleNamespace(
         message=SimpleNamespace(content=text, tool_calls=tool_calls), finish_reason=finish_reason
@@ -465,7 +461,7 @@ def litellm_reply(
     return SimpleNamespace(
         choices=[choice],
         usage=usage,
-        model=answered_model,
+        model=responded_model,
         hidden_params=hidden_params,
     )
 
@@ -475,7 +471,7 @@ def fake_litellm(
 ) -> list[dict[str, Any]]:
     """Replace LiteLLM's completion with the given replies; return the requests it receives."""
     requests: list[dict[str, Any]] = []
-    remaining = list(replies) or [litellm_reply()]
+    remaining = list(replies) or [litellm_response()]
 
     def completion(**kwargs: Any) -> SimpleNamespace:
         requests.append(kwargs)

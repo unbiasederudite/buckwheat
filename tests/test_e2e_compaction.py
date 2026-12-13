@@ -38,7 +38,7 @@ async def test_the_third_turn_summarizes_the_first_through_a_separate_model_call
 
     await session.run_turn(f"first {WORDS}")
     await session.run_turn(f"second {WORDS}")
-    before = await session.spend()
+    before = await session.get_spend()
     turn = await session.run_turn(f"third {WORDS}")
 
     summarizer, agent = provider.requests[2:]
@@ -61,7 +61,7 @@ async def test_the_third_turn_summarizes_the_first_through_a_separate_model_call
     ]
     assert turn.response_messages[0].text == "answer 3"
     assert (turn.spend.input_tokens, turn.spend.output_tokens) == (107, 13)
-    assert await session.spend() == before + turn.spend  # the summarized Turn's spend is kept
+    assert await session.get_spend() == before + turn.spend  # the summarized Turn's spend is kept
 
 
 async def test_the_summarizer_gets_the_params_of_the_compaction_and_the_agent_does_not(
@@ -109,7 +109,7 @@ async def test_a_later_compaction_summarizes_the_earlier_summary_with_the_turns_
         f"user: turn 2 {WORDS}\nassistant: answer 2\n</conversation>\n\n"
         "Write the summary of the conversation above."
     )
-    history = [m.text for m in await session.messages()]
+    history = [m.text for m in await session.get_messages()]
     assert history == [
         f"turn 3 {WORDS}",
         "answer 3",
@@ -134,7 +134,7 @@ async def test_a_failing_summary_fails_the_turn_leaves_the_history_alone_and_is_
     session = await open_compacting_session(tmp_path, provider)
     await session.run_turn(f"first {WORDS}")
     await session.run_turn(f"second {WORDS}")
-    before = await session.messages()
+    before = await session.get_messages()
 
     with pytest.raises(
         TurnFailedError,
@@ -142,7 +142,7 @@ async def test_a_failing_summary_fails_the_turn_leaves_the_history_alone_and_is_
         r"\(Caused by .*InternalServerError",
     ):
         await session.run_turn(f"third {WORDS}")
-    assert await session.messages() == before
+    assert await session.get_messages() == before
     turn = await session.run_turn(f"third {WORDS}")
 
     assert turn.response_messages[0].text == "answer 3"
@@ -164,4 +164,4 @@ async def test_a_conversation_that_fits_is_never_summarized(
         await session.run_turn(f"turn {i}")
 
     assert len(provider.requests) == 5
-    assert len(await session.messages()) == 10
+    assert len(await session.get_messages()) == 10

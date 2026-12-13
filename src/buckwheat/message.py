@@ -50,7 +50,7 @@ class ToolResultPart(StrictModel):
     """Whether the call failed."""
 
 
-Part = Annotated[TextPart | ToolCallPart | ToolResultPart, Field(discriminator="type")]
+MessagePart = Annotated[TextPart | ToolCallPart | ToolResultPart, Field(discriminator="type")]
 """The types of part a Message holds."""
 
 
@@ -63,7 +63,7 @@ class Message(StrictModel):
     role: Literal["user", "assistant", "tool"]
     """The author of the Message."""
 
-    parts: list[Part]
+    parts: list[MessagePart]
     """The parts that make up the Message."""
 
     @model_validator(mode="after")

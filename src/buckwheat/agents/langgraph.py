@@ -36,10 +36,9 @@ from buckwheat.exceptions import (
     ToolFailedError,
     describe_error,
 )
-from buckwheat.ledger import SpendLedger
 from buckwheat.loader import name_function, resolve_function
-from buckwheat.messages import Message, Part, TextPart, ToolCallPart, ToolResultPart
-from buckwheat.model import Model
+from buckwheat.message import Message, MessagePart, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import CompletionRequest, CompletionRunner, Model
 from buckwheat.tools.base import Tool
 
 # LangChain keeps these for itself: a tool may never get their values.
@@ -53,19 +52,19 @@ class ModelChat(BaseChatModel):
         extra="forbid", hide_input_in_errors=True, arbitrary_types_allowed=True
     )
 
+    completion_runner: CompletionRunner
+    """What calls a Model and records each call."""
+
     model: Model
     """The Model to call."""
 
     instructions: str
     """The instructions added to every call."""
 
-    spend_ledger: SpendLedger
-    """Where the tokens and cost are recorded."""
-
     tools: dict[str, Tool] = Field(default_factory=dict)
     """The Tools that may be bound, by name."""
 
-    # LangChain's global cache would answer from another Model's reply and skip the SpendLedger.
+    # LangChain's global cache would answer from another Model's reply and skip the ledger.
     cache: BaseCache | bool | None = Field(default=False, exclude=True)
     """The LangChain cache setting; off by default."""
 
@@ -83,9 +82,11 @@ class ModelChat(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         model, tools = self._prepare(stop, kwargs)
-        instructions, history = self._split(messages)
-        message = model.complete(instructions, history, tools, spend_ledger=self.spend_ledger)
-        return _to_result(message)
+        instructions, reply_to = self._split(messages)
+        completion = self.completion_runner.run(
+            CompletionRequest(model, instructions, reply_to, tools)
+        )
+        return _to_result(completion.message)
 
     @override
     async def _agenerate(
@@ -96,11 +97,11 @@ class ModelChat(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         model, tools = self._prepare(stop, kwargs)
-        instructions, history = self._split(messages)
-        message = await model.acomplete(
-            instructions, history, tools, spend_ledger=self.spend_ledger
+        instructions, reply_to = self._split(messages)
+        completion = await self.completion_runner.arun(
+            CompletionRequest(model, instructions, reply_to, tools)
         )
-        return _to_result(message)
+        return _to_result(completion.message)
 
     @override
     def bind_tools(
@@ -143,12 +144,12 @@ class ModelChat(BaseChatModel):
 
     def _split(self, messages: list[BaseMessage]) -> tuple[str, list[Message]]:
         system = [message.text for message in messages if isinstance(message, SystemMessage)]
-        history = [
+        reply_to = [
             _from_langchain(message)
             for message in messages
             if not isinstance(message, SystemMessage)
         ]
-        return " ".join([self.instructions, *system]), history
+        return " ".join([self.instructions, *system]), reply_to
 
 
 @Agent.registry.register("langgraph")
@@ -163,8 +164,7 @@ class LangGraphAgent(Agent):
         """Check that the entrypoint and the Tools can be used.
 
         Raises:
-            ConfigError: If the entrypoint cannot be loaded or called, or a Tool has a parameter
-                with a reserved name.
+            ConfigError: If the entrypoint cannot be used, or a Tool has a reserved parameter name.
         """
         if (problem := _find_reserved_parameter(self.tools)) is not None:
             msg = f"Invalid 'tools': {problem}"
@@ -183,19 +183,18 @@ class LangGraphAgent(Agent):
     @override
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         if (problem := _find_reserved_parameter(tools.values())) is not None:
             msg = f"Cannot run agent: {problem}"
             raise AgentFailedError(msg)
         chat = ModelChat(
+            completion_runner=completion_runner,
             model=model,
             instructions=self.instructions,
-            spend_ledger=spend_ledger,
             tools=dict(tools),
         )
         build_graph = resolve_function(self.entrypoint, "entrypoint")
@@ -211,7 +210,7 @@ class LangGraphAgent(Agent):
         if not isinstance(graph, CompiledStateGraph):
             msg = f"Cannot run entrypoint: it returned {type(graph).__name__}, not a compiled graph"
             raise AgentFailedError(msg)
-        input_messages = [item for message in history for item in _to_langchain_messages(message)]
+        input_messages = [item for message in messages for item in _to_langchain_messages(message)]
         input_ids = {message.id for message in input_messages}
         try:
             state = await graph.ainvoke(MessagesState(messages=input_messages))
@@ -309,11 +308,11 @@ def _from_langchain(message: BaseMessage) -> Message:
         return Message(role="tool", parts=[result])
     if not isinstance(message, AIMessage):
         return Message(role="user", parts=[TextPart(text=message.text)])
-    calls: list[Part] = [
+    calls: list[MessagePart] = [
         ToolCallPart(tool_call_id=call["id"] or "", tool_name=call["name"], arguments=call["args"])
         for call in message.tool_calls
     ]
-    parts: list[Part] = [TextPart(text=message.text)] if message.text or not calls else []
+    parts: list[MessagePart] = [TextPart(text=message.text)] if message.text or not calls else []
     # A graph whose state doesn't add ids can return a message without one.
     message_id = message.id or uuid4().hex
     return Message(id=message_id, role="assistant", parts=[*parts, *calls])

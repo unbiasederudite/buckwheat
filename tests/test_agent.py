@@ -4,9 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from buckwheat.agents.base import Agent
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart
-from buckwheat.model import Model
+from buckwheat.message import Message, TextPart
+from buckwheat.model import CompletionRunner, Model
 from fakes import SMALL, EchoAgent, FakeCompactor, RecordingAgent, python_tool, without_ids
 
 
@@ -55,12 +54,14 @@ async def test_price_params_in_model_params_are_passed_on_and_win_over_the_model
     prices = {"input_cost_per_token": 1e-6, "output_cost_per_token": 3e-6}
     agent = RecordingAgent(instructions="x", name="helper", model=SMALL, model_params=prices)
     model = Model(
-        litellm_model_id="x/y",
+        litellm_id="x/y",
         litellm_params={"input_cost_per_token": 5e-6, "output_cost_per_token": 5e-6},
     )
 
     await agent.run(
-        model, [Message(role="user", parts=[TextPart(text="hi")])], spend_ledger=SpendLedger()
+        CompletionRunner(),
+        model,
+        [Message(role="user", parts=[TextPart(text="hi")])],
     )
 
     assert agent.calls[0].model.litellm_params == prices
@@ -70,14 +71,14 @@ async def test_run_gives_the_agents_plugin_the_history_and_the_model_with_params
     agent = RecordingAgent(
         instructions="x", name="helper", model=SMALL, model_params={"temperature": 0.1}
     )
-    model = Model(litellm_model_id="x/y", litellm_params={"temperature": 1.0, "timeout": 30})
-    history = [Message(role="user", parts=[TextPart(text="hi")])]
+    model = Model(litellm_id="x/y", litellm_params={"temperature": 1.0, "timeout": 30})
+    messages = [Message(role="user", parts=[TextPart(text="hi")])]
 
-    response_messages = await agent.run(model, history, spend_ledger=SpendLedger())
+    response_messages = await agent.run(CompletionRunner(), model, messages)
 
     call = agent.calls[0]
-    assert call.history == history
-    assert call.model.litellm_model_id == "x/y"
+    assert call.messages == messages
+    assert call.model.litellm_id == "x/y"
     assert call.model.litellm_params == {"temperature": 0.1, "timeout": 30}
     reply = Message(role="assistant", parts=[TextPart(text="echo: hi")])
     assert without_ids(response_messages) == without_ids([reply])

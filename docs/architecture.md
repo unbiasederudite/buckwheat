@@ -22,8 +22,7 @@ flowchart TD
         Compactor["Compactor<br/>[Component: Python plugin family]<br/>Shortens conversations"]
         Agent["Agent<br/>[Component: Python plugin family]<br/>Produces the response"]
         Tool["Tool<br/>[Component: Python plugin family]<br/>Does work a model asks for"]
-        Model["Model<br/>[Component: Python]<br/>Calls a language model"]
-        SpendLedger["SpendLedger<br/>[Component: Python]<br/>Tracks a Turn's spend"]
+        CompletionRunner["CompletionRunner<br/>[Component: Python]<br/>Calls a language model, records and limits a Turn's model calls"]
     end
     Provider["Model provider<br/>[Software System]<br/>Runs language models"]
 
@@ -34,12 +33,11 @@ flowchart TD
     Session -->|"reads and writes the conversation in"| SessionStore
     Session -.->|"shortens the conversation with the Agent's"| Compactor
     Session -->|"runs"| Agent
-    Session -->|"reads spend from"| SpendLedger
-    Agent -->|"can call"| Model
+    Session -->|"reads model calls from"| CompletionRunner
+    Agent -->|"can call"| CompletionRunner
     Agent -->|"can call"| Tool
-    Compactor -.->|"can call"| Model
-    Model -->|"records spend in"| SpendLedger
-    Model -->|"sends requests to<br/>[HTTP(S) for most providers, through LiteLLM]"| Provider
+    Compactor -.->|"can call"| CompletionRunner
+    CompletionRunner -->|"sends requests to<br/>[HTTP(S) for most providers, through LiteLLM]"| Provider
 ```
 
 See [how to write plugins](plugins.md).
@@ -62,9 +60,8 @@ sequenceDiagram
     participant SessionStore
     participant Compactor
     participant Agent
-    participant Model
+    participant CompletionRunner
     participant Tool
-    participant SpendLedger
     participant Provider as Model provider
 
     App->>Session: send a message
@@ -74,11 +71,11 @@ sequenceDiagram
     opt Compactor is configured and says it is needed
         Session->>Compactor: shorten conversation
         opt Compactor calls Model
-            Compactor->>Model: call
-            Model->>Provider: send a request
-            Provider-->>Model: reply
-            Model->>SpendLedger: record spend
-            Model-->>Compactor: reply
+            Compactor->>CompletionRunner: call
+            CompletionRunner->>Provider: send a request
+            Provider-->>CompletionRunner: response
+            CompletionRunner->>CompletionRunner: record call
+            CompletionRunner-->>Compactor: completion
         end
         Compactor-->>Session: shorter conversation with a compaction
         Session->>SessionStore: replace the conversation
@@ -86,11 +83,11 @@ sequenceDiagram
     Session->>Agent: run with messages, Model and Tools
     loop any number of times, as Agent decides
         opt Agent calls Model
-            Agent->>Model: call
-            Model->>Provider: send a request
-            Provider-->>Model: reply
-            Model->>SpendLedger: record spend
-            Model-->>Agent: reply
+            Agent->>CompletionRunner: call
+            CompletionRunner->>Provider: send a request
+            Provider-->>CompletionRunner: response
+            CompletionRunner->>CompletionRunner: record call
+            CompletionRunner-->>Agent: completion
         end
         opt Agent calls a Tool
             Agent->>Tool: call
@@ -98,8 +95,8 @@ sequenceDiagram
         end
     end
     Agent-->>Session: new messages
-    Session->>SpendLedger: read spend
-    SpendLedger-->>Session: spend
+    Session->>CompletionRunner: read model calls
+    CompletionRunner-->>Session: model calls
     Session->>SessionStore: save Turn with its spend, then release Session
     Session-->>App: completed Turn
 ```
@@ -116,9 +113,8 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 | `session/` | The Session and its request rules; running, saving and compacting a Turn |
 | `agents/`, `tools/`, `session_stores/`, `compactors/` | Plugin families: contract in `base.py`, built-ins beside it |
 | `plugin.py`, `registry.py`, `loader.py` | Plugin base, class selection by `type`, code loading |
-| `model.py` | Model calls |
-| `messages.py`, `turn.py`, `conversation.py` | Conversation |
-| `ledger.py`, `spend.py` | Spend |
+| `model/` | The Model, the CompletionRunner that calls a Model and records each call, the translation to and from LiteLLM, and the record of calls it keeps, with their tokens and cost (`Spend`) |
+| `message.py`, `turn.py`, `conversation.py` | Conversation |
 | `exceptions.py`, `logs.py` | Errors and logging |
 | `strict.py`, `names.py` | Base for the library's Pydantic models; check of repeated names |
 

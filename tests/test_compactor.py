@@ -7,14 +7,13 @@ from buckwheat.compactors.base import Compactor
 from buckwheat.compactors.summarize import SummarizeCompactor
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import ConfigError, ModelFailedError
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
-from buckwheat.model import Model
+from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import CompletionRunner, Model
 from buckwheat.turn import Turn
-from fakes import by_model, fake_litellm, litellm_reply, make_turn, usages, without_ids
+from fakes import by_model, fake_litellm, litellm_response, make_turn, usages, without_ids
 
 WORDS = " ".join(["word"] * 15)
-SUMMARIZER = Model(litellm_model_id="openai/gpt-4o", litellm_params={"mock_response": "They met."})
+SUMMARIZER = Model(litellm_id="openai/gpt-4o", litellm_params={"mock_response": "They met."})
 
 
 def text(role: str, content: str) -> Message:
@@ -34,6 +33,17 @@ def make_compactor(**fields: object) -> SummarizeCompactor:
     return SummarizeCompactor(model=SUMMARIZER, **fields)  # type: ignore[arg-type]
 
 
+def with_context_size(turns: list[Turn], context_size: int | None) -> list[Turn]:
+    """Give the Turns the context size: that of their last reply, whose output is 2 tokens."""
+    if context_size is None:
+        return [turn.model_copy(update={"model_calls": []}) for turn in turns]
+    last = turns[-1]
+    [call] = last.model_calls
+    spend = call.spend.model_copy(update={"input_tokens": context_size - 2})
+    sized = call.model_copy(update={"spend": spend})
+    return [*turns[:-1], last.model_copy(update={"model_calls": [sized]})]
+
+
 def should_compact(
     turns: list[Turn],
     context_size: int | None = 45,
@@ -42,21 +52,21 @@ def should_compact(
 ) -> bool:
     compactor = make_compactor(**fields)
     return compactor.should_compact(
-        Conversation(turns=turns), context_size=context_size, context_window=context_window
+        Conversation(turns=with_context_size(turns, context_size)), context_window=context_window
     )
 
 
 async def compact(
     turns: list[Turn],
     summarizer: Model = SUMMARIZER,
-    spend_ledger: SpendLedger | None = None,
+    completion_runner: CompletionRunner | None = None,
     compaction: Compaction | None = None,
     **fields: object,
 ) -> Conversation:
     return await make_compactor(**fields).compact(
         Conversation(compaction=compaction, turns=turns),
+        completion_runner=completion_runner or CompletionRunner(),
         model=summarizer,
-        spend_ledger=spend_ledger or SpendLedger(),
     )
 
 
@@ -99,7 +109,7 @@ async def test_a_second_compaction_adds_to_what_the_earlier_one_spent() -> None:
 async def test_the_summarizer_gets_the_instructions_and_the_old_conversation_as_one_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    requests = fake_litellm(monkeypatch, litellm_reply("short"))
+    requests = fake_litellm(monkeypatch, litellm_response("short"))
     call = ToolCallPart(tool_call_id="c1", tool_name="add", arguments={"a": 2, "b": 3})
     tool_turn = make_turn("Add 2 and 3").model_copy(
         update={
@@ -116,7 +126,7 @@ async def test_the_summarizer_gets_the_instructions_and_the_old_conversation_as_
 
     await compact(
         [tool_turn, *long_turns(2)],
-        summarizer=Model(litellm_model_id="openai/gpt-4o"),
+        summarizer=Model(litellm_id="openai/gpt-4o"),
         keep_recent_turns=2,
         instructions="Summarize.",
     )
@@ -140,7 +150,7 @@ async def test_the_summarizer_gets_the_instructions_and_the_old_conversation_as_
 async def test_an_earlier_summary_leads_the_transcript_of_the_next_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    requests = fake_litellm(monkeypatch, litellm_reply("again"))
+    requests = fake_litellm(monkeypatch, litellm_response("again"))
     earlier = Compaction(
         summary=text("user", "<conversation_summary>\nTHEY MET\n</conversation_summary>")
     )
@@ -148,7 +158,7 @@ async def test_an_earlier_summary_leads_the_transcript_of_the_next_one(
     await compact(
         long_turns(3),
         compaction=earlier,
-        summarizer=Model(litellm_model_id="openai/gpt-4o"),
+        summarizer=Model(litellm_id="openai/gpt-4o"),
         keep_recent_turns=2,
     )
 
@@ -158,45 +168,45 @@ async def test_an_earlier_summary_leads_the_transcript_of_the_next_one(
 
 
 async def test_the_call_is_recorded_in_the_ledger() -> None:
-    spend_ledger = SpendLedger()
+    completion_runner = CompletionRunner()
 
-    await compact(long_turns(4), spend_ledger=spend_ledger, keep_recent_turns=2)
+    await compact(long_turns(4), completion_runner=completion_runner, keep_recent_turns=2)
 
-    assert list(usages(by_model(spend_ledger))) == ["gpt-4o"]
+    assert list(usages(by_model(completion_runner))) == ["gpt-4o"]
 
 
 async def test_a_summary_that_was_cut_off_fails_instead_of_replacing_the_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply("half a summ", finish_reason="length"))
-    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, litellm_response("half a summ", finish_reason="length"))
+    completion_runner = CompletionRunner()
 
     with pytest.raises(ModelFailedError, match="cut off by the token limit"):
         await compact(
             long_turns(4),
-            summarizer=Model(litellm_model_id="openai/gpt-4o"),
-            spend_ledger=spend_ledger,
+            summarizer=Model(litellm_id="openai/gpt-4o"),
+            completion_runner=completion_runner,
             keep_recent_turns=2,
         )
 
-    assert by_model(spend_ledger)["gpt-4o"].input_tokens == 7
+    assert by_model(completion_runner)["gpt-4o"].input_tokens == 7
 
 
 async def test_a_reply_without_text_fails_but_the_ledger_keeps_what_it_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply(None))
-    spend_ledger = SpendLedger()
+    fake_litellm(monkeypatch, litellm_response(None))
+    completion_runner = CompletionRunner()
 
     with pytest.raises(ModelFailedError, match="no text"):
         await compact(
             long_turns(4),
-            summarizer=Model(litellm_model_id="openai/gpt-4o"),
-            spend_ledger=spend_ledger,
+            summarizer=Model(litellm_id="openai/gpt-4o"),
+            completion_runner=completion_runner,
             keep_recent_turns=2,
         )
 
-    assert by_model(spend_ledger)["gpt-4o"].input_tokens == 7
+    assert by_model(completion_runner)["gpt-4o"].input_tokens == 7
 
 
 def test_it_does_not_trigger_while_the_context_fits_the_window() -> None:
@@ -233,10 +243,10 @@ async def test_failed_turns_are_not_kept_as_recent_and_are_absorbed_with_their_s
 async def test_a_failed_turn_is_not_part_of_the_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    requests = fake_litellm(monkeypatch, litellm_reply("short"))
+    requests = fake_litellm(monkeypatch, litellm_response("short"))
     turns = [failed(make_turn("FAILED ONE")), *long_turns(3)]
 
-    await compact(turns, summarizer=Model(litellm_model_id="openai/gpt-4o"), keep_recent_turns=2)
+    await compact(turns, summarizer=Model(litellm_id="openai/gpt-4o"), keep_recent_turns=2)
 
     assert "FAILED ONE" not in requests[0]["messages"][1]["content"]
     assert requests[0]["messages"][1]["content"].startswith(f"<conversation>\nuser: 0 {WORDS}")

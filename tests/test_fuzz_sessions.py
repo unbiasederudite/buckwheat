@@ -18,7 +18,7 @@ import pytest
 
 from buckwheat.bootstrap import build_harness
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.messages import Message
+from buckwheat.message import Message
 from buckwheat.model import Model
 from e2e_support import TOOL_LOOP, build_from_file, load_from_file, make_config, tool_agent
 from fakes import SUMMARY_INSTRUCTIONS, AgentSession, start_session
@@ -158,7 +158,7 @@ async def run_step(
     where: str,
 ) -> None:
     stored = session._stored_session
-    history_before = await session.messages()
+    history_before = await session.get_messages()
     context_before = (await stored.get_conversation()).context_size
     requests_before = len(provider.requests)
     turns_before = (await stored.get_conversation()).turns
@@ -185,7 +185,7 @@ async def run_step(
     stats["overflows"] = len(provider.overflows)
     if failure:
         stats["failed: " + failure.split(":")[0]] += 1
-        if "calls made in this Turn" in failure:
+        if "calls made" in failure:
             stats["model-call limit hit"] += 1
         if "ContextWindowExceededError" in failure:
             stats["context overflow"] += 1
@@ -207,12 +207,12 @@ async def run_step(
                     assert len(message["content"]) <= setup.max_result_chars + 80, where
 
     # 4. the Session's usage is exactly what the provider billed
-    usage = await session.spend()
+    usage = await session.get_spend()
     billed = provider.billed
     assert usage.input_tokens == sum(p for p, _ in billed), f"{where}: input tokens"
     assert usage.output_tokens == sum(c for _, c in billed), f"{where}: output tokens"
 
-    history = await session.messages()
+    history = await session.get_messages()
     compaction = provider.summary_requests > summaries_before
     if turn is not None:
         # 5. a successful Turn is the end of the history, and its context size is the last call's
@@ -227,7 +227,7 @@ async def run_step(
         accepted = [
             *MARKER_FAILURES.values(),
             "ContextWindowExceededError",
-            r"\d+ calls made in this Turn, the limit is \d+",
+            r"\d+ calls made, the limit is \d+",
             "CompactorFailedError: Cannot compact conversation (Caused by ",
         ]
         assert any(re.search(pattern, failure) for pattern in accepted), f"{where}: {failure}"
@@ -312,7 +312,7 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
 
         await asyncio.gather(*(converse(s, n) for n, s in enumerate(sessions)))
 
-        usages = [await session.spend() for session in sessions]
+        usages = [await session.get_spend() for session in sessions]
         assert sum(u.input_tokens for u in usages) == sum(p for p, _ in provider.billed)
         assert sum(u.output_tokens for u in usages) == sum(c for _, c in provider.billed)
         assert all(u.input_tokens > 0 for u in usages)
@@ -320,7 +320,7 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
         assert provider.overflows == []
         assert provider.summary_requests > 0  # the conversations were long enough to compact
         for number, session in enumerate(sessions):
-            mine = [m.text for m in await session.messages()]
+            mine = [m.text for m in await session.get_messages()]
             assert not any(
                 f"session {other} " in text
                 for text in mine

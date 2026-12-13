@@ -4,9 +4,7 @@ from buckwheat.model import Model
 
 
 def test_with_params_returns_a_copy_with_the_new_params_winning() -> None:
-    model = Model(
-        litellm_model_id="openai/gpt-4o", litellm_params={"temperature": 1.0, "timeout": 30}
-    )
+    model = Model(litellm_id="openai/gpt-4o", litellm_params={"temperature": 1.0, "timeout": 30})
 
     copy = model.with_params({"temperature": 0.1})
 

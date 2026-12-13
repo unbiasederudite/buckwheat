@@ -35,8 +35,7 @@ class PluginRegistry[P: BaseModel]:
             The class decorator.
 
         Raises:
-            ValueError: If the decorated class is not a subclass of the family, or the name
-                contains ':' or is already registered.
+            ValueError: If the class is not of the family, or the name has ':' or is taken.
         """
 
         def decorator(plugin: type[Q]) -> type[Q]:
@@ -65,8 +64,7 @@ class PluginRegistry[P: BaseModel]:
         """Get the plugin class for a type name.
 
         Args:
-            type_name: A registered name, the module name of a built-in plugin, or a
-                `module:Class` path.
+            type_name: A registered name, the module name of a built-in plugin, or `module:Class`.
 
         Returns:
             The plugin class.

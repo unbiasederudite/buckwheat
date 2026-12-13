@@ -44,7 +44,7 @@ async def test_a_deleted_session_is_gone_from_the_store() -> None:
 
     assert await store.get_sessions() == [other.id]
     with pytest.raises(SessionNotFoundError, match=session.id):
-        await session.messages()
+        await session.get_messages()
 
 
 async def test_deleting_a_missing_session_raises() -> None:
@@ -122,7 +122,7 @@ async def test_sessions_keep_separate_histories() -> None:
 
     await first.run_turn(HELPER, "only in first")
 
-    assert await second.messages() == []
+    assert await second.get_messages() == []
 
 
 async def test_a_fetched_session_has_the_history_of_the_session_it_was_created_as() -> None:
@@ -133,9 +133,9 @@ async def test_a_fetched_session_has_the_history_of_the_session_it_was_created_a
     fetched = await harness.get_session(created.id)
 
     assert fetched.id == created.id
-    assert await fetched.messages() == await created.messages()
+    assert await fetched.get_messages() == await created.get_messages()
     await fetched.run_turn(HELPER, "again")
-    assert len(await created.messages()) == 4
+    assert len(await created.get_messages()) == 4
 
 
 async def test_getting_a_session_that_does_not_exist_raises() -> None:

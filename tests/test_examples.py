@@ -4,7 +4,7 @@ import pytest
 from examples.quick_start.main import main
 
 from buckwheat.tools.python import PythonTool
-from fakes import fake_litellm, litellm_reply, litellm_tool_call
+from fakes import fake_litellm, litellm_response, litellm_tool_call
 
 
 async def test_the_runnable_example_answers_a_follow_up_from_the_history_and_prints_the_totals(
@@ -13,9 +13,9 @@ async def test_the_runnable_example_answers_a_follow_up_from_the_history_and_pri
     call = litellm_tool_call("c1", "current_time", '{"timezone": "Europe/Vienna"}')
     requests = fake_litellm(
         monkeypatch,
-        litellm_reply(None, tool_calls=[call], response_cost=0.25),
-        litellm_reply("It is 14:05 in Vienna.", response_cost=0.5),
-        litellm_reply("You asked for the time in Vienna.", response_cost=0.125),
+        litellm_response(None, tool_calls=[call], response_cost=0.25),
+        litellm_response("It is 14:05 in Vienna.", response_cost=0.5),
+        litellm_response("You asked for the time in Vienna.", response_cost=0.125),
     )
 
     await main()

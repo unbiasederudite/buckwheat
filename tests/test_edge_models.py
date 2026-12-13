@@ -40,9 +40,9 @@ async def test_an_unfinished_reply_fails_keeps_its_spend_and_leaves_the_session_
     )
     session = await open_session(tmp_path, provider, "plain")
 
-    with pytest.raises(TurnFailedError, match=f"Cannot read reply: {problem}"):
+    with pytest.raises(TurnFailedError, match=f"Cannot read response: {problem}"):
         await session.run_turn("first")
-    assert await session.messages() == []
+    assert await session.get_messages() == []
     assert (await session._stored_session.get_conversation()).context_size is None
     second = await session.run_turn("second")
 
@@ -51,7 +51,7 @@ async def test_an_unfinished_reply_fails_keeps_its_spend_and_leaves_the_session_
     assert (failed.spend.input_tokens, failed.spend.output_tokens) == (11, 5)
     assert second.response_messages[0].text == "fine"
     assert ok.response_messages
-    assert await session.spend() == failed.spend + ok.spend
+    assert await session.get_spend() == failed.spend + ok.spend
     assert (await session._stored_session.get_conversation()).context_size == 26
     assert [m["role"] for m in provider.requests[1]["messages"]] == ["system", "user"]
 
@@ -92,7 +92,7 @@ async def test_a_slow_provider_fails_the_turn_without_spend_and_the_next_turn_wo
     [stored] = (await session._stored_session.get_conversation()).turns  # the slow one is not kept
     assert stored.id == turn.id
     assert turn.response_messages[0].text == "on time"
-    assert await session.spend() == turn.spend
+    assert await session.get_spend() == turn.spend
 
 
 async def test_a_retry_after_a_timeout_counts_only_the_reply_that_arrived(
@@ -158,14 +158,12 @@ async def test_the_call_limit_allows_exactly_that_many_calls_in_a_loop(
     agents = {"assistant": {**tool_agent(["add"]), "max_model_calls": limit}}
     session = await open_session(tmp_path, provider, agents=agents)
 
-    with pytest.raises(
-        TurnFailedError, match=rf"{limit} calls made in this Turn, the limit is {limit}"
-    ):
+    with pytest.raises(TurnFailedError, match=rf"{limit} calls made, the limit is {limit}"):
         await session.run_turn("Loop")
 
     [failed] = (await session._stored_session.get_conversation()).turns
     assert len(provider.requests) == limit
     assert failed.spend.input_tokens == 10 * limit  # every call that was made is still paid for
     assert failed.response_messages == []
-    assert await session.messages() == []
+    assert await session.get_messages() == []
     assert rounds_that_fit == limit - 1

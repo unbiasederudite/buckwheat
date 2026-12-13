@@ -108,7 +108,7 @@ async def test_a_secret_in_an_error_reaches_only_the_error_fields_of_the_end_eve
 
 
 def test_the_params_of_a_model_are_not_part_of_its_repr() -> None:
-    model = Model(litellm_model_id="openai/x", litellm_params={"api_key": "sk-REPR-SECRET"})
+    model = Model(litellm_id="openai/x", litellm_params={"api_key": "sk-REPR-SECRET"})
 
     assert "sk-REPR-SECRET" not in repr(model)
     assert "openai/x" in repr(model)

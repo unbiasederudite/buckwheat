@@ -39,7 +39,7 @@ def a_turn() -> Turn:
 
 
 def saved(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
-    [record] = [r for r in caplog.records if r.getMessage() == "turn_saved"]
+    [record] = [r for r in caplog.records if r.getMessage() == "turn_save_finished"]
     return record
 
 
@@ -51,7 +51,7 @@ async def test_a_turn_is_stored() -> None:
     assert (await store.get_conversation(session_id)).turns == [a_turn()]
 
 
-async def test_the_turn_saved_event_has_the_bound_ids_and_the_status(
+async def test_the_turn_save_finished_event_has_the_bound_ids_and_the_status(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     saver, _, session_id = await open_saver()

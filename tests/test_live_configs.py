@@ -43,10 +43,10 @@ async def test_the_shipped_example_config_runs_a_real_tool_turn_and_remembers_it
     assert first.spend.input_tokens > 0
     assert first.spend.cost_usd is not None
     assert second.response_messages
-    assert len(await session.messages()) == 2 + len(first.response_messages) + len(
+    assert len(await session.get_messages()) == 2 + len(first.response_messages) + len(
         second.response_messages
     )
-    assert (await session.spend()) == first.spend + second.spend
+    assert (await session.get_spend()) == first.spend + second.spend
 
 
 async def test_a_turn_can_pick_another_model_and_no_tools_and_spend_is_kept_per_model(
@@ -104,7 +104,7 @@ async def test_a_blank_message_is_refused_before_any_call(tmp_path: Path) -> Non
     with pytest.raises(Exception, match="Cannot send message: it is empty"):
         await session.run_turn("  \n")
 
-    assert (await session.spend()).input_tokens == 0
+    assert (await session.get_spend()).input_tokens == 0
 
 
 # --- bad runtime conditions with a good config ---
@@ -120,8 +120,8 @@ async def test_a_wrong_api_key_fails_the_turn_stores_nothing_and_does_not_leak_t
         await session.run_turn("Say hi.")
 
     assert SECRET not in str(caught.value)
-    assert await session.messages() == []
-    assert (await session.spend()).input_tokens == 0
+    assert await session.get_messages() == []
+    assert (await session.get_spend()).input_tokens == 0
     assert (await session._stored_session.get_conversation()).turns == []
 
 
@@ -129,13 +129,13 @@ async def test_a_model_that_does_not_exist_fails_the_turn_with_a_clear_error(
     tmp_path: Path,
 ) -> None:
     data = example_config()
-    data["models"]["small"]["litellm_model_id"] = "openai/gpt-does-not-exist"
+    data["models"]["small"]["litellm_id"] = "openai/gpt-does-not-exist"
     session = await open_config_session(tmp_path, data)
 
     with pytest.raises(TurnFailedError, match="NotFoundError"):
         await session.run_turn("Say hi.")
 
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_an_unreachable_server_fails_fast_after_one_retry(tmp_path: Path) -> None:
@@ -150,7 +150,7 @@ async def test_an_unreachable_server_fails_fast_after_one_retry(tmp_path: Path) 
     with pytest.raises(TurnFailedError, match="InternalServerError"):
         await session.run_turn("Say hi.")
 
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_a_session_recovers_after_a_failed_turn(
@@ -165,7 +165,7 @@ async def test_a_session_recovers_after_a_failed_turn(
     turn = await session.run_turn("Reply with the single word: pong.")
 
     assert turn.response_messages
-    assert len(await session.messages()) == 2
+    assert len(await session.get_messages()) == 2
 
 
 async def test_a_summarizer_that_cannot_answer_fails_the_turn_with_a_labelled_error(
@@ -180,7 +180,7 @@ async def test_a_summarizer_that_cannot_answer_fails_the_turn_with_a_labelled_er
     }
     data = example_config(compactor=compactor)
     data["models"]["broken"] = {
-        "litellm_model_id": "openai/gpt-does-not-exist",
+        "litellm_id": "openai/gpt-does-not-exist",
         "litellm_params": {"timeout": 30, "num_retries": 0},
     }
     data["models"]["small"]["context_window"] = 40
@@ -188,12 +188,12 @@ async def test_a_summarizer_that_cannot_answer_fails_the_turn_with_a_labelled_er
     session = await open_config_session(tmp_path, data)
     await session.run_turn("Reply with the single word: one.")
     await session.run_turn("Reply with the single word: two.")
-    before = await session.messages()
+    before = await session.get_messages()
 
     with pytest.raises(TurnFailedError, match=r"CompactorFailedError: Cannot compact conversation"):
         await session.run_turn("Reply with the single word: three.")
 
-    assert await session.messages() == before
+    assert await session.get_messages() == before
 
 
 # --- bad configs: the file is refused at load or startup, naming the problem ---
@@ -299,7 +299,7 @@ BAD_CONFIGS = [
     (
         "model without id",
         bad(models={"small": {"litellm_params": {}}}),
-        "litellm_model_id",
+        "litellm_id",
     ),
 ]
 

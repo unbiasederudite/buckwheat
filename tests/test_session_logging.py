@@ -8,11 +8,10 @@ from pydantic import ConfigDict, Field
 
 from buckwheat.conversation import Conversation
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.ledger import SpendLedger
 from buckwheat.logs import JsonFormatter, TextFormatter
-from buckwheat.model import Model
+from buckwheat.model import CompletionRunner, Model
+from buckwheat.model.spend import Spend
 from buckwheat.session_stores.in_memory import InMemorySessionStore
-from buckwheat.spend import Spend
 from buckwheat.turn import Turn
 from e2e_support import print_logs
 from fakes import (
@@ -60,12 +59,15 @@ async def test_a_completed_turn_logs_one_event_when_it_ends(
     await session.run_turn("hello", tools=[])
 
     [finished, saved] = caplog.records
-    assert (saved.getMessage(), saved.name) == ("turn_saved", "buckwheat.session.turn_saver")
+    assert (saved.getMessage(), saved.name) == (
+        "turn_save_finished",
+        "buckwheat.session.turn_saver",
+    )
     assert (saved.levelno, saved.status) == (logging.DEBUG, "completed")  # type: ignore[attr-defined]
     assert finished.getMessage() == "turn_finished"
     assert (finished.levelno, finished.name) == (logging.INFO, "buckwheat.session.turn_runner")
     assert finished.status == "completed"  # type: ignore[attr-defined]
-    assert finished.requested_model_id == "test/small"  # type: ignore[attr-defined]
+    assert finished.requested_litellm_id == "test/small"  # type: ignore[attr-defined]
     assert finished.input_tokens == FAKE_TOKENS[0]  # type: ignore[attr-defined]
     assert finished.output_tokens == FAKE_TOKENS[1]  # type: ignore[attr-defined]
     assert finished.cost_usd == FAKE_COST_USD  # type: ignore[attr-defined]
@@ -259,7 +261,7 @@ async def test_a_compaction_is_logged_with_the_turns_before_and_after(
     assert (done.levelno, done.name) == (logging.INFO, "buckwheat.session.compaction_runner")
     assert done.status == "completed"  # type: ignore[attr-defined]
     assert (done.turns_before, done.turns_after) == (3, 1)  # type: ignore[attr-defined]
-    dropped = ("context_size", "context_window", "requested_model_id")
+    dropped = ("context_size", "context_window", "requested_litellm_id")
     assert not any(hasattr(done, field) for field in dropped)
     assert done.duration_ms >= 0  # type: ignore[attr-defined]
     assert done.turn_id == events(caplog)["turn_finished"].turn_id  # type: ignore[attr-defined]
@@ -313,7 +315,7 @@ async def test_a_turn_that_cannot_be_saved_is_logged_as_failed_with_the_error_of
     with pytest.raises(RuntimeError, match="the database is down"):
         await session.run_turn("hello")
 
-    [saved] = [r for r in caplog.records if r.getMessage() == "turn_saved"]
+    [saved] = [r for r in caplog.records if r.getMessage() == "turn_save_finished"]
     assert (saved.levelno, cause_name(saved)) == (logging.WARNING, "RuntimeError")
     assert saved.status == "failed"  # type: ignore[attr-defined]
     [finished] = [r for r in caplog.records if r.getMessage() == "turn_finished"]
@@ -333,7 +335,7 @@ async def test_a_turn_cancelled_while_it_is_saved_is_logged_as_cancelled(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    [saved] = [r for r in caplog.records if r.getMessage() == "turn_saved"]
+    [saved] = [r for r in caplog.records if r.getMessage() == "turn_save_finished"]
     assert (saved.levelno, saved.status) == (logging.INFO, "cancelled")  # type: ignore[attr-defined]
     [finished] = [r for r in caplog.records if r.getMessage() == "turn_finished"]
     assert finished.status == "completed"  # type: ignore[attr-defined]  # the run itself went well
@@ -371,7 +373,7 @@ async def test_a_failed_turn_that_cannot_be_saved_is_logged_with_the_error_of_th
     assert finished.status == "failed"  # type: ignore[attr-defined]
     assert finished.exc_info is not None
     assert "ValueError: the agent broke" in logging.Formatter().formatException(finished.exc_info)
-    [saved] = [r for r in caplog.records if r.getMessage() == "turn_saved"]
+    [saved] = [r for r in caplog.records if r.getMessage() == "turn_save_finished"]
     assert saved.exc_info is not None
     written = logging.Formatter().formatException(saved.exc_info)
     assert "ValueError: the agent broke" not in written
@@ -404,7 +406,7 @@ class EndlessCompactor(FakeCompactor):
     started: asyncio.Event = Field(default_factory=asyncio.Event)
 
     async def _compact(
-        self, conversation: Conversation, *, model: Model, spend_ledger: SpendLedger
+        self, conversation: Conversation, *, completion_runner: CompletionRunner, model: Model
     ) -> Conversation:
         self.started.set()
         await asyncio.Event().wait()

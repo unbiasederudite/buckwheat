@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.messages import Message, TextPart
-from buckwheat.spend import Spend
+from buckwheat.message import Message, TextPart
+from buckwheat.model.spend import Spend
 from fakes import SMALL, EchoAgent, make_turn
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])

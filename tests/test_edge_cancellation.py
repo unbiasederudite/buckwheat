@@ -91,7 +91,7 @@ async def test_cancelled_at_any_moment_a_turn_is_stored_at_most_once_and_the_ses
         for stored in turns:
             assert stored.is_failed
             assert tokens(stored) in BILLED_IF_CANCELLED
-        assert await session.messages() == []
+        assert await session.get_messages() == []
     after = await session.run_turn("plain words")
     assert after.response_messages
 
@@ -161,9 +161,9 @@ async def test_cancelling_one_session_does_not_touch_another_running_at_the_same
     turn = await running
 
     assert tokens(turn) == (18, 7)
-    assert [m.text for m in await second.messages() if m.role == "assistant"][-1] == "done"
+    assert [m.text for m in await second.get_messages() if m.role == "assistant"][-1] == "done"
     assert all(turn.is_failed for turn in (await first._stored_session.get_conversation()).turns)
-    assert await first.messages() == []
+    assert await first.get_messages() == []
 
 
 async def test_the_cost_of_a_cancelled_turn_stays_in_the_total_of_the_session(
@@ -178,6 +178,6 @@ async def test_the_cost_of_a_cancelled_turn_stays_in_the_total_of_the_session(
 
     after = await session.run_turn("plain words")
 
-    total = await session.spend()
+    total = await session.get_spend()
     assert (total.input_tokens, total.output_tokens) == (11 + 5, 4 + 1)
     assert tokens(after) == (5, 1)

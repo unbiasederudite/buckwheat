@@ -8,22 +8,22 @@ from typing import Any
 import litellm
 import pytest
 
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart
-from buckwheat.model import Model
-from fakes import cause_name, fake_litellm, litellm_reply
+from buckwheat.message import Message, TextPart
+from buckwheat.model import CompletionRequest, CompletionRunner, Model
+from fakes import cause_name, fake_litellm, litellm_response
 
 pytestmark = pytest.mark.usefixtures("record_debug_logs")
 
-MODEL = Model(litellm_model_id="openai/gpt-4o")
+MODEL = Model(litellm_id="openai/gpt-4o")
 HISTORY = [Message(role="user", parts=[TextPart(text="a private question")])]
 
 
-async def call(method: str, ledger: SpendLedger | None = None) -> Message:
-    ledger = SpendLedger() if ledger is None else ledger
+async def call(method: str, completion_runner: CompletionRunner | None = None) -> Message:
+    runner = CompletionRunner() if completion_runner is None else completion_runner
+    request = CompletionRequest(MODEL, "Be brief and private.", HISTORY)
     if method == "complete":
-        return MODEL.complete("Be brief and private.", HISTORY, spend_ledger=ledger)
-    return await MODEL.acomplete("Be brief and private.", HISTORY, spend_ledger=ledger)
+        return runner.run(request).message
+    return (await runner.arun(request)).message
 
 
 def only(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
@@ -34,11 +34,11 @@ def only(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
 async def test_a_call_is_logged_with_its_models_tokens_cost_and_finish_reason(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    reply = litellm_reply(
+    reply = litellm_response(
         "a private answer",
         prompt_tokens=7,
         completion_tokens=3,
-        answered_model="openai/gpt-4o-2024-08-06",
+        responded_model="openai/gpt-4o-2024-08-06",
         response_cost=0.002,
     )
     fake_litellm(monkeypatch, reply)
@@ -49,21 +49,33 @@ async def test_a_call_is_logged_with_its_models_tokens_cost_and_finish_reason(
     assert (found.getMessage(), found.levelno, found.name) == (
         "model_call_finished",
         logging.DEBUG,
-        "buckwheat.model",
+        "buckwheat.model.completion_runner",
     )
     assert found.status == "completed"  # type: ignore[attr-defined]
-    assert found.requested_model_id == "openai/gpt-4o"  # type: ignore[attr-defined]
-    assert found.answered_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
+    assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
+    assert found.responded_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
     assert (found.input_tokens, found.output_tokens) == (7, 3)  # type: ignore[attr-defined]
     assert found.cost_usd == 0.002  # type: ignore[attr-defined]
     assert found.finish_reason == "stop"  # type: ignore[attr-defined]
     assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]
 
 
+async def test_a_response_that_names_no_model_is_logged_with_the_requested_model_without_provider(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
+) -> None:
+    fake_litellm(monkeypatch, litellm_response("ok"))
+
+    await call(method)
+
+    found = only(caplog)
+    assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
+    assert found.responded_model_id == "gpt-4o"  # type: ignore[attr-defined]
+
+
 async def test_a_cost_that_is_unknown_is_logged_as_none(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply("answer", response_cost=None))
+    fake_litellm(monkeypatch, litellm_response("answer", response_cost=None))
 
     await call(method)
 
@@ -73,7 +85,7 @@ async def test_a_cost_that_is_unknown_is_logged_as_none(
 async def test_neither_the_instructions_nor_the_text_of_a_call_are_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply("a private answer"))
+    fake_litellm(monkeypatch, litellm_response("a private answer"))
 
     await call(method)
 
@@ -103,7 +115,7 @@ async def test_a_provider_error_is_logged_as_a_warning_with_its_type_and_its_tex
     assert (found.getMessage(), found.levelno) == ("model_call_finished", logging.WARNING)
     assert found.status == "failed"  # type: ignore[attr-defined]
     assert cause_name(found) == "ProviderDown"
-    assert found.requested_model_id == "openai/gpt-4o"  # type: ignore[attr-defined]
+    assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
     assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]
     assert found.exc_info is not None  # a script may catch the error: it is logged here too
     written = logging.Formatter().formatException(found.exc_info)
@@ -114,7 +126,7 @@ async def test_a_provider_error_is_logged_as_a_warning_with_its_type_and_its_tex
 async def test_a_reply_that_cannot_be_used_is_logged_as_a_failed_call(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply("half an answ", finish_reason="length"))
+    fake_litellm(monkeypatch, litellm_response("half an answ", finish_reason="length"))
 
     with pytest.raises(Exception, match="cut off"):
         await call(method)
@@ -127,14 +139,13 @@ async def test_a_reply_that_cannot_be_used_is_logged_as_a_failed_call(
 async def test_a_call_the_limit_refuses_is_not_logged_because_none_was_made(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    fake_litellm(monkeypatch, litellm_reply("answer"))
-    ledger = SpendLedger()
-    ledger.limit_calls(1)
-    await call(method, ledger)
+    fake_litellm(monkeypatch, litellm_response("answer"))
+    completion_runner = CompletionRunner().with_model_call_budget(1)
+    await call(method, completion_runner)
     caplog.clear()
 
     with pytest.raises(Exception, match="calls made"):
-        await call(method, ledger)
+        await call(method, completion_runner)
 
     assert caplog.records == []
 
@@ -142,11 +153,11 @@ async def test_a_call_the_limit_refuses_is_not_logged_because_none_was_made(
 async def test_a_reply_that_cannot_be_used_is_logged_with_what_it_cost(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
-    reply = litellm_reply(
+    reply = litellm_response(
         "half an answ",
         prompt_tokens=7,
         completion_tokens=3,
-        answered_model="openai/gpt-4o-2024-08-06",
+        responded_model="openai/gpt-4o-2024-08-06",
         response_cost=0.002,
         finish_reason="length",
     )
@@ -157,7 +168,7 @@ async def test_a_reply_that_cannot_be_used_is_logged_with_what_it_cost(
 
     found = only(caplog)
     assert found.status == "failed"  # type: ignore[attr-defined]
-    assert found.answered_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
+    assert found.responded_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
     assert (found.input_tokens, found.output_tokens) == (7, 3)  # type: ignore[attr-defined]
     assert found.cost_usd == 0.002  # type: ignore[attr-defined]
     assert found.finish_reason == "length"  # type: ignore[attr-defined]
@@ -168,7 +179,7 @@ async def test_a_reply_whose_usage_cannot_be_read_is_logged_without_tokens(
 ) -> None:
     fake_litellm(monkeypatch, SimpleNamespace(model="openai/gpt-4o"))
 
-    with pytest.raises(Exception, match="Cannot read reply"):
+    with pytest.raises(Exception, match="Cannot read response"):
         await call(method)
 
     found = only(caplog)
@@ -196,5 +207,5 @@ async def test_a_cancelled_call_is_logged_as_cancelled_without_an_error(
     found = only(caplog)
     assert (found.getMessage(), found.levelno) == ("model_call_finished", logging.DEBUG)
     assert (found.status, found.exc_info) == ("cancelled", None)  # type: ignore[attr-defined]
-    assert found.requested_model_id == "openai/gpt-4o"  # type: ignore[attr-defined]
+    assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
     assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]

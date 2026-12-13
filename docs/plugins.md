@@ -20,7 +20,7 @@ Implement `_run`. Example: `ToolLoopAgent`.
 
 - An Agent has a `name`, a default `model` and default `tools`; they are objects, not names.
 - Use the `model` and `tools` you receive, not `self.model` and `self.tools`: those are only the defaults, and the `model` you receive already includes the Agent's `model_params`.
-- Make every model call through the `model`, and pass `spend_ledger` to `model.acomplete`: that records the call's tokens and cost and applies `max_model_calls`. Calls made another way are not supported.
+- Make every model call through the `completion_runner` you receive (`completion_runner.run(CompletionRequest(model, ...))`, with the `model` you receive; it returns a `Completion` with the reply as `message` and the recorded `call`): it records the call's tokens and cost and applies `max_model_calls`. Calls made another way are not supported.
 - Run the tool calls yourself. Return a failed call, or a call to a Tool that wasn't offered, as a tool result with `is_error=True`: an error you don't catch fails the Turn.
 - Return at least one Message: a Turn without any counts as failed, so returning none is an error.
 - Return only what was said, not the verdict of a check, router or grader: it would be read as part of the answer.
@@ -51,8 +51,8 @@ Implement every method. Example: `DictSessionStore`.
 Implement `should_compact` and `_compact`. Example: `KeepLastTurn`.
 
 - Decide in `should_compact`, which runs before each Turn: `_compact` runs only if it returns `True`.
-- Read `context_size`, also `conversation.context_size`, as the tokens of the newest completed Turn that has a model's reply ([how it is counted](usage.md#compaction)). It's `None` until a kept Turn has one. After a compaction it's the size from before, until the next such Turn.
-- Call the `model` that `_compact` receives: the Compactor's own `model`, or the Turn's Model if that isn't set, with the Compactor's `model_params` already included.
+- Read `conversation.context_size` as the tokens of the newest completed Turn that has a model's reply ([how it is counted](usage.md#compaction)). It's `None` until a kept Turn has one. After a compaction it's the size from before, until the next such Turn.
+- Make the calls of `_compact` through the `completion_runner` it receives, with the `model` it receives: the Compactor's own `model`, or the Turn's Model if that isn't set, with the Compactor's `model_params` already included.
 - Return the `Conversation` that replaces the Session's. Put what stands in for removed Turns in its `compaction`, a `Compaction`: an optional `summary` message for the model, and the `spend` of what you removed.
 - Read the past from `conversation.context`, which starts with the summary of an earlier compaction. `conversation.messages` leaves it out, so a summary built from it loses what was compacted before.
 - Don't make Turns: a Turn is only what a user sent and an Agent answered.

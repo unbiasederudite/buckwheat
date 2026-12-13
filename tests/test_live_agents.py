@@ -114,14 +114,14 @@ async def test_the_spend_of_a_tool_loop_is_counted_and_adds_up_in_the_session(
     second = await session.run_turn("Now greet Ada with the greet tool.")
 
     for turn in (first, second):
-        [answered_model_id] = by_model(turn)
-        assert answered_model_id.startswith("gpt-4o-mini")
+        [model_id] = by_model(turn)
+        assert model_id.startswith("gpt-4o-mini")
         assert turn.spend.input_tokens > 0
         assert turn.spend.output_tokens > 0
         assert turn.spend.cost_usd is not None
         assert turn.spend.cost_usd > 0
-    assert await session.spend() == first.spend + second.spend
-    session_cost = (await session.spend()).cost_usd
+    assert await session.get_spend() == first.spend + second.spend
+    session_cost = (await session.get_spend()).cost_usd
     assert session_cost == pytest.approx((first.spend + second.spend).cost_usd)
     assert second.spend.input_tokens > first.spend.input_tokens  # the history grew
 
@@ -171,7 +171,7 @@ async def test_a_cut_off_tool_call_fails_the_turn_but_keeps_what_it_cost(tmp_pat
     capped = tool_agent(["greet"], model_params={**PARAMS, "max_tokens": 12})
     session = await open_live_session(tmp_path, agents={"assistant": capped})
 
-    with pytest.raises(TurnFailedError, match="Cannot read reply: cut off by the token limit"):
+    with pytest.raises(TurnFailedError, match="Cannot read response: cut off by the token limit"):
         await session.run_turn("Use the greet tool for Ada.")
 
     [failed] = (await session._stored_session.get_conversation()).turns
@@ -181,18 +181,18 @@ async def test_a_cut_off_tool_call_fails_the_turn_but_keeps_what_it_cost(tmp_pat
     assert spend.output_tokens > 0
     assert spend.cost_usd is not None
     assert spend.cost_usd > 0
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_a_reply_too_short_to_hold_anything_fails_the_turn(tmp_path: Path) -> None:
     capped = tool_agent(["greet"], model_params={**PARAMS, "max_tokens": 6})
     session = await open_live_session(tmp_path, agents={"assistant": capped})
 
-    with pytest.raises(TurnFailedError, match="Cannot read reply"):
+    with pytest.raises(TurnFailedError, match="Cannot read response"):
         await session.run_turn("Use the greet tool for Ada.")
 
-    assert await session.messages() == []
-    assert (await session.spend()).input_tokens > 0
+    assert await session.get_messages() == []
+    assert (await session.get_spend()).input_tokens > 0
 
 
 async def test_a_rejected_api_key_fails_the_turn_and_the_session_goes_on(tmp_path: Path) -> None:
@@ -205,7 +205,7 @@ async def test_a_rejected_api_key_fails_the_turn_and_the_session_goes_on(tmp_pat
     [ok] = (await session._stored_session.get_conversation()).turns  # no model replied to "hi"
     assert ok.id == turn.id
     assert turn.response_messages[0].text.strip()
-    assert await session.messages() == [turn.user_message, *turn.response_messages]
+    assert await session.get_messages() == [turn.user_message, *turn.response_messages]
 
 
 async def test_two_sessions_run_turns_at_the_same_time_with_separate_spend(tmp_path: Path) -> None:
@@ -220,8 +220,8 @@ async def test_two_sessions_run_turns_at_the_same_time_with_separate_spend(tmp_p
 
     assert "alpha" in turns[0].response_messages[0].text.lower()
     assert "beta" in turns[1].response_messages[0].text.lower()
-    assert (await first.spend()) == turns[0].spend
-    assert (await second.spend()) == turns[1].spend
+    assert (await first.get_spend()) == turns[0].spend
+    assert (await second.get_spend()) == turns[1].spend
 
 
 async def test_a_turn_cancelled_before_a_reply_is_not_stored_and_frees_the_session(
@@ -296,5 +296,5 @@ async def test_a_long_conversation_is_summarized_and_the_model_still_knows_the_s
     assert compaction is not None
     assert compaction.summary is not None
     assert compaction.summary.text.startswith("<conversation_summary>\n")
-    assert compaction.summary not in await session.messages()
-    assert (await session.spend()).input_tokens > 0
+    assert compaction.summary not in await session.get_messages()
+    assert (await session.get_spend()).input_tokens > 0

@@ -42,16 +42,3 @@ class Spend(StrictModel):
             reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
             cost_usd=cost_usd,
         )
-
-
-class ModelCall(StrictModel):
-    """One model call: who answered, which message it wrote and what it spent."""
-
-    model_id: str
-    """The id of the model that answered."""
-
-    message_id: str
-    """The id of the Message the model replied with."""
-
-    spend: Spend
-    """The tokens and cost of the call."""

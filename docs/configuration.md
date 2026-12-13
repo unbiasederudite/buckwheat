@@ -28,14 +28,14 @@ You choose the names under `models`, `tools` and `agents`. Settings such as `mod
 
 | Key | Value | Default | Description |
 |---|---|---|---|
-| `litellm_model_id` | string | required | The LiteLLM model id, such as `openai/gpt-4o-mini`. |
+| `litellm_id` | string | required | The LiteLLM model id, such as `openai/gpt-4o-mini`. |
 | `litellm_params` | object | `{}` | Extra arguments for every LiteLLM call, such as timeouts or prices. |
 | `context_window` | integer, above 0 | not set | The most input tokens the Model accepts; LiteLLM's figure if not set. |
 
 - `litellm_params` go to LiteLLM unchecked, for example `timeout` or `api_base`. An Agent's or Compactor's `model_params` override them.
 - `summarize` compaction needs the context window of every Model that runs Turns: set `context_window` on it if LiteLLM doesn't know it.
 - Set a `timeout` in `litellm_params`: LiteLLM's default is 600 seconds.
-- For custom prices, set both `input_cost_per_token` and `output_cost_per_token` in `litellm_params`. They aren't validated, and Models with the same `litellm_model_id` share them.
+- For custom prices, set both `input_cost_per_token` and `output_cost_per_token` in `litellm_params`. They aren't validated, and Models with the same `litellm_id` share them.
 
 ## Agents
 
@@ -50,7 +50,7 @@ You choose the names under `models`, `tools` and `agents`. Settings such as `mod
 | `compactor` | object | not set | How the Agent's Session histories are shortened, set as [below](#compaction); never if not set. |
 | `entrypoint` | string | required | The function that builds the graph, as `module:function`. |
 
-- Set `max_model_calls` when the Agent has Tools: a model may keep retrying a failing Tool. A Compactor's calls don't count.
+- Set `max_model_calls` when the Agent has Tools: a model may keep retrying a failing Tool. A Compactor's calls don't count. It counts the calls that got a response, so calls made at the same time can go over it by a few.
 - See [how to write the `entrypoint` function](usage.md#writing-a-langgraph-agent).
 
 ## Tools

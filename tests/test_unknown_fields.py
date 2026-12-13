@@ -3,8 +3,8 @@
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from buckwheat.messages import Message, TextPart
-from buckwheat.spend import Spend
+from buckwheat.message import Message, TextPart
+from buckwheat.model.spend import Spend
 from buckwheat.turn import Turn
 
 MESSAGE = Message(role="user", parts=[TextPart(text="hi")])

@@ -1,7 +1,7 @@
 {
   "models": {
     "gpt-4o-mini": {
-      "litellm_model_id": "openai/gpt-4o-mini",
+      "litellm_id": "openai/gpt-4o-mini",
       "litellm_params": {"timeout": 60}
     }
   },

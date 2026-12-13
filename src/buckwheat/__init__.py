@@ -18,15 +18,20 @@ from buckwheat.exceptions import (
     TurnFailedError,
 )
 from buckwheat.harness import Harness
-from buckwheat.ledger import SpendLedger
 from buckwheat.logs import JsonFormatter, TextFormatter
-from buckwheat.messages import Message, Part, TextPart, ToolCallPart, ToolResultPart
-from buckwheat.model import Model
+from buckwheat.message import Message, MessagePart, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.model import (
+    Completion,
+    CompletionRequest,
+    CompletionRunner,
+    Model,
+    ModelCall,
+    Spend,
+)
 from buckwheat.plugin import Plugin
 from buckwheat.registry import PluginRegistry
 from buckwheat.session import Session
 from buckwheat.session_stores.base import SessionStore
-from buckwheat.spend import ModelCall, Spend
 from buckwheat.tools.base import Tool
 from buckwheat.turn import Turn
 
@@ -37,17 +42,20 @@ __all__ = [
     "Compaction",
     "Compactor",
     "CompactorFailedError",
+    "Completion",
+    "CompletionRequest",
+    "CompletionRunner",
     "Config",
     "ConfigError",
     "Conversation",
     "Harness",
     "JsonFormatter",
     "Message",
+    "MessagePart",
     "Model",
     "ModelCall",
     "ModelFailedError",
     "NotAllowedError",
-    "Part",
     "Plugin",
     "PluginRegistry",
     "Session",
@@ -55,7 +63,6 @@ __all__ = [
     "SessionNotFoundError",
     "SessionStore",
     "Spend",
-    "SpendLedger",
     "TextFormatter",
     "TextPart",
     "Tool",

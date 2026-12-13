@@ -26,7 +26,7 @@ class AgentFailedError(AgentError):
 
 
 class ModelFailedError(AgentError):
-    """A model call was refused, or its reply could not be used."""
+    """A model call was refused, or its response could not be used."""
 
 
 class CompactorFailedError(AgentError):
@@ -46,8 +46,7 @@ def describe_error(error: BaseException, *, show_message: bool = False) -> str:
 
     Args:
         error: The error to describe.
-        show_message: Whether to also show the messages hidden by default: those of a
-            `ConfigError` and of errors from outside this package.
+        show_message: Whether to show a message that is hidden by default, such as a foreign one.
 
     Returns:
         `ClassName: message`, or only the class name if the message is empty or not shown.

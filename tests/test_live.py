@@ -11,7 +11,7 @@ from buckwheat.agents.langgraph import LangGraphAgent
 from buckwheat.bootstrap import build_harness
 from buckwheat.config import load_config
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.messages import ToolResultPart
+from buckwheat.message import ToolResultPart
 from buckwheat.model import Model
 from buckwheat.tools.python import PythonTool
 from fakes import AgentSession, by_model, make_session, start_session
@@ -22,8 +22,8 @@ pytestmark = LIVE
 LIVE_MODEL_ID = os.environ.get("AGENT_LIVE_MODEL", "openai/gpt-4o-mini")
 LIVE_PARAMS = {"max_tokens": 40, "temperature": 0}
 
-LIVE_MODEL = Model(litellm_model_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)
-BOGUS_MODEL = Model(litellm_model_id="openai/this-model-does-not-exist", litellm_params=LIVE_PARAMS)
+LIVE_MODEL = Model(litellm_id=LIVE_MODEL_ID, litellm_params=LIVE_PARAMS)
+BOGUS_MODEL = Model(litellm_id="openai/this-model-does-not-exist", litellm_params=LIVE_PARAMS)
 AGENT = LangGraphAgent(
     name="helper",
     instructions="You are a terse assistant. Answer in one short sentence.",
@@ -63,18 +63,18 @@ async def test_an_unknown_model_fails_the_turn_without_touching_history(
     session: AgentSession,
 ) -> None:
     await session.run_turn("Reply with the single word: pong.")
-    before = await session.messages()
+    before = await session.get_messages()
 
     with pytest.raises(TurnFailedError):
         await session.run_turn("this fails", model=BOGUS_MODEL)
 
-    assert await session.messages() == before
+    assert await session.get_messages() == before
 
 
 async def test_a_harness_built_from_a_config_file_runs_a_real_turn(tmp_path: Path) -> None:
     config_data = {
         "session_store": {"type": "in_memory"},
-        "models": {"live": {"litellm_model_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
+        "models": {"live": {"litellm_id": LIVE_MODEL_ID, "litellm_params": LIVE_PARAMS}},
         "agents": {
             "helper": {
                 "type": "langgraph",
@@ -93,7 +93,7 @@ async def test_a_harness_built_from_a_config_file_runs_a_real_turn(tmp_path: Pat
 
     assert turn.response_messages[0].text.strip()
     assert turn.spend.input_tokens > 0
-    assert await session.messages() == [turn.user_message, *turn.response_messages]
+    assert await session.get_messages() == [turn.user_message, *turn.response_messages]
 
 
 async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:

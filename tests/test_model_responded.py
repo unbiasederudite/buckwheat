@@ -1,4 +1,4 @@
-"""The answered model id, checked against the real LiteLLM talking to a local fake provider."""
+"""The responded model id, checked against the real LiteLLM talking to a local fake provider."""
 
 import json
 import threading
@@ -9,9 +9,8 @@ from typing import Any
 import pytest
 
 from buckwheat.agents.langgraph import LangGraphAgent
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message, TextPart
-from buckwheat.model import Model
+from buckwheat.message import Message, TextPart
+from buckwheat.model import CompletionRequest, CompletionRunner, Model
 from fakes import AgentSession, by_model, make_session, tokens
 
 OMITTED = object()
@@ -82,25 +81,26 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeProvider]:
     server.close()
 
 
-async def answered_model_id(
-    provider: FakeProvider, method: str, requested_model_id: str, replied_model: Any
+async def responded_model_id(
+    provider: FakeProvider, method: str, requested_litellm_id: str, replied_model: Any
 ) -> str:
     provider.answers = [replied_model]
     model = Model(
-        litellm_model_id=requested_model_id,
+        litellm_id=requested_litellm_id,
         litellm_params={"api_base": provider.url, "num_retries": 0, "timeout": 10},
     )
-    spend_ledger = SpendLedger()
+    completion_runner = CompletionRunner()
+    request = CompletionRequest(model, "Be brief.", [USER])
     if method == "complete":
-        model.complete("Be brief.", [USER], spend_ledger=spend_ledger)
+        completion_runner.run(request)
     else:
-        await model.acomplete("Be brief.", [USER], spend_ledger=spend_ledger)
-    [answered_model_id] = by_model(spend_ledger)
-    return answered_model_id
+        await completion_runner.arun(request)
+    [responded_model_id] = by_model(completion_runner)
+    return responded_model_id
 
 
 @pytest.mark.parametrize(
-    ("requested_model_id", "replied_model", "expected"),
+    ("requested_litellm_id", "replied_model", "expected"),
     [
         ("openai/gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-2024-08-06"),
         ("openai/gpt-4o", "gpt-4o", "gpt-4o"),
@@ -133,14 +133,20 @@ async def answered_model_id(
     ],
 )
 async def test_the_answered_id_is_the_model_name_without_any_provider_prefix(
-    provider: FakeProvider, method: str, requested_model_id: str, replied_model: str, expected: str
+    provider: FakeProvider,
+    method: str,
+    requested_litellm_id: str,
+    replied_model: str,
+    expected: str,
 ) -> None:
-    assert await answered_model_id(provider, method, requested_model_id, replied_model) == expected
+    assert (
+        await responded_model_id(provider, method, requested_litellm_id, replied_model) == expected
+    )
 
 
 @pytest.mark.parametrize("replied_model", [OMITTED, None, ""], ids=["omitted", "null", "empty"])
 @pytest.mark.parametrize(
-    ("requested_model_id", "expected"),
+    ("requested_litellm_id", "expected"),
     [
         ("openai/gpt-4o", "gpt-4o"),
         ("gpt-4o", "gpt-4o"),
@@ -149,14 +155,20 @@ async def test_the_answered_id_is_the_model_name_without_any_provider_prefix(
     ],
 )
 async def test_a_provider_that_names_no_model_leaves_the_name_of_the_requested_one(
-    provider: FakeProvider, method: str, requested_model_id: str, expected: str, replied_model: Any
+    provider: FakeProvider,
+    method: str,
+    requested_litellm_id: str,
+    expected: str,
+    replied_model: Any,
 ) -> None:
-    assert await answered_model_id(provider, method, requested_model_id, replied_model) == expected
+    assert (
+        await responded_model_id(provider, method, requested_litellm_id, replied_model) == expected
+    )
 
 
 async def real_litellm_session(provider: FakeProvider, entrypoint: str) -> AgentSession:
     params = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
-    model = Model(litellm_model_id="openai/gpt-4o", litellm_params=params)
+    model = Model(litellm_id="openai/gpt-4o", litellm_params=params)
     agent = LangGraphAgent(
         name="helper", instructions="Be brief.", model=model, entrypoint=entrypoint
     )

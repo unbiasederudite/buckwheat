@@ -88,8 +88,8 @@ async def test_every_combination_keeps_the_chat_valid_and_the_billing_exact(
         )
 
         failures = await chat(session)
-        usage = await session.spend()
-        history = await session.messages()
+        usage = await session.get_spend()
+        history = await session.get_messages()
 
         # what a strict provider would refuse never happens
         assert provider.problems == []
@@ -122,7 +122,7 @@ async def test_a_low_threshold_summarizes_every_turn_and_keeps_only_the_recent_o
         assert await chat(session) == []
 
         # the 2 kept Turns, then the new one, as messages: 2 * 3
-        assert len(await session.messages()) == 2 * 3
+        assert len(await session.get_messages()) == 2 * 3
         assert provider.summary_requests == TURNS - 3  # from the 4th Turn on, one per Turn
     finally:
         provider.close()
@@ -162,7 +162,7 @@ async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_c
                 "keep_recent_turns": 1,
             },
         )
-        config["models"]["small"]["litellm_model_id"] = "openai/a-model-nobody-has-heard-of"
+        config["models"]["small"]["litellm_id"] = "openai/a-model-nobody-has-heard-of"
         session = await session_from_config(tmp_path, config, "plain")
 
         with pytest.raises(TurnFailedError) as caught:
@@ -172,7 +172,7 @@ async def test_a_model_the_library_does_not_know_needs_a_context_window_in_the_c
             "CompactorFailedError: Cannot compact conversation (Caused by ConfigError)"
         )
         assert "Missing 'context_window'" in caplog.text  # the reason is in the log's traceback
-        assert await session.messages() == []
+        assert await session.get_messages() == []
         assert provider.requests == []  # nothing was sent
     finally:
         provider.close()
@@ -215,7 +215,7 @@ async def test_a_summarizer_whose_window_cannot_hold_the_old_chat_fails_every_tu
         assert all(OVERFLOW in f for f in failures)
         # the Turns before the first compaction completed; none after it did, and nothing was lost
         done = TURNS - len(failures)
-        assert len(await session.messages()) == 2 * done
+        assert len(await session.get_messages()) == 2 * done
     finally:
         provider.close()
 
@@ -231,7 +231,7 @@ async def test_a_summary_longer_than_what_it_replaces_still_works_but_summarizes
 
         assert provider.problems == []
         assert all(OVERFLOW in failure for failure in failures)
-        usage = await session.spend()
+        usage = await session.get_spend()
         assert usage.input_tokens == sum(p for p, _ in provider.billed)
     finally:
         provider.close()
@@ -304,7 +304,7 @@ async def test_sessions_compacting_at_the_same_time_do_not_mix_their_histories(
         await asyncio.gather(*(talk(i, s) for i, s in enumerate(sessions)))
 
         for index, session in enumerate(sessions):
-            texts = [m.text for m in await session.messages() if m.role == "user"]
+            texts = [m.text for m in await session.get_messages() if m.role == "user"]
             assert all(f"session {index}" in t for t in texts)
             assert texts[-1] == f"session {index} says number 7 please"
         assert provider.problems == []
@@ -340,8 +340,8 @@ async def test_a_turn_cancelled_during_its_compaction_is_not_stored_and_the_next
         session = await open_session(tmp_path, provider, small=300, threshold=0.3, keep=1)
         assert await chat(session, 3) == []
         summaries = provider.summary_requests
-        before = await session.messages()
-        usage_before = await session.spend()
+        before = await session.get_messages()
+        usage_before = await session.get_spend()
         turns_before = (await session._stored_session.get_conversation()).turns
         task = asyncio.create_task(session.run_turn("a fourth message please"))
         await summary_started(provider, after=summaries)
@@ -350,9 +350,11 @@ async def test_a_turn_cancelled_during_its_compaction_is_not_stored_and_the_next
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert await session.messages() == before
+        assert await session.get_messages() == before
         assert (await session._stored_session.get_conversation()).turns == turns_before
-        assert await session.spend() == usage_before  # the summary call in flight was not billed
+        assert (
+            await session.get_spend() == usage_before
+        )  # the summary call in flight was not billed
         provider.summary_delay = 0
         turn = await session.run_turn("a fifth message please")
         assert turn.response_messages

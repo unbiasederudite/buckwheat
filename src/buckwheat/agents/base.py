@@ -8,9 +8,8 @@ from pydantic import BeforeValidator, Field, SerializeAsAny, field_validator
 
 from buckwheat.compactors.base import Compactor
 from buckwheat.exceptions import AgentFailedError
-from buckwheat.ledger import SpendLedger
-from buckwheat.messages import Message
-from buckwheat.model import Model
+from buckwheat.message import Message
+from buckwheat.model import CompletionRunner, Model
 from buckwheat.names import find_repeated_name
 from buckwheat.plugin import Plugin
 from buckwheat.registry import PluginRegistry
@@ -63,19 +62,18 @@ class Agent(Plugin, package_name="buckwheat.agents"):
     @final
     async def run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool] | None = None,
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         """Run the Agent once.
 
         Args:
-            model: The Model to call.
-            history: The Messages so far, ending with the new user Message.
+            completion_runner: What calls a Model and records each call.
+            model: The Model to call; the `model_params` are added.
+            messages: The Messages so far, ending with the new user Message.
             tools: The Tools that may be called, by name; none if omitted.
-            spend_ledger: Where the tokens and cost are recorded.
 
         Returns:
             The response Messages, at least one.
@@ -84,7 +82,7 @@ class Agent(Plugin, package_name="buckwheat.agents"):
             AgentFailedError: If the run fails.
         """
         response_messages = await self._run(
-            model.with_params(self.model_params), history, tools or {}, spend_ledger=spend_ledger
+            completion_runner, model.with_params(self.model_params), messages, tools or {}
         )
         if not (
             isinstance(response_messages, list)
@@ -100,19 +98,18 @@ class Agent(Plugin, package_name="buckwheat.agents"):
     @abstractmethod
     async def _run(
         self,
+        completion_runner: CompletionRunner,
         model: Model,
-        history: list[Message],
+        messages: list[Message],
         tools: Mapping[str, Tool],
-        *,
-        spend_ledger: SpendLedger,
     ) -> list[Message]:
         """Run the Agent on its framework.
 
         Args:
-            model: The Model to call.
-            history: The Messages so far, ending with the new user Message.
+            completion_runner: What calls a Model and records each call.
+            model: The Model to call, with the Agent's `model_params` already added.
+            messages: The Messages so far, ending with the new user Message.
             tools: The Tools that may be called, by name.
-            spend_ledger: Where the tokens and cost are recorded.
 
         Returns:
             The response Messages, at least one.

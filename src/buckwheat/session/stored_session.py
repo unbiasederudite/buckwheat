@@ -62,7 +62,10 @@ class StoredSession:
         """Claim the Session for one Turn within an `async with` block.
 
         Returns:
-            The context manager of the claim. Entering it raises SessionBusyError if the Session
-            is already claimed, and SessionNotFoundError if it does not exist.
+            An async context manager that holds the claim.
+
+        Raises:
+            SessionNotFoundError: If the Session does not exist, when the claim is entered.
+            SessionBusyError: If the Session is already claimed, when the claim is entered.
         """
         return self._store.claim_session(self._id)

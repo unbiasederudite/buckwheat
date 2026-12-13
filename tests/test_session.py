@@ -13,9 +13,9 @@ from buckwheat.exceptions import (
     ToolFailedError,
     TurnFailedError,
 )
-from buckwheat.messages import Message, TextPart
+from buckwheat.message import Message, TextPart
+from buckwheat.model.spend import Spend
 from buckwheat.session_stores.in_memory import InMemorySessionStore
-from buckwheat.spend import Spend
 from fakes import (
     FAKE_COST_USD,
     FAKE_SPEND,
@@ -44,7 +44,7 @@ from fakes import (
 
 
 async def texts(session: AgentSession) -> list[str]:
-    return [message.text for message in await session.messages()]
+    return [message.text for message in await session.get_messages()]
 
 
 async def test_run_turn_returns_the_user_message_and_the_echoed_response_messages() -> None:
@@ -93,13 +93,13 @@ async def test_session_usage_is_the_sum_of_its_turns() -> None:
     session = await start_session(harness, HELPER)
     other = await start_session(harness, HELPER)
 
-    assert await session.spend() == Spend()
+    assert await session.get_spend() == Spend()
 
     await session.run_turn("one")
     await session.run_turn("two")
 
-    assert tokens(await session.spend()) == (20, 10)
-    assert await other.spend() == Spend()
+    assert tokens(await session.get_spend()) == (20, 10)
+    assert await other.get_spend() == Spend()
 
 
 async def test_the_spend_names_the_model_that_ran_with_the_default_applying() -> None:
@@ -118,7 +118,7 @@ async def test_agent_runs_on_the_requested_model_and_history_keeps_only_the_conv
 
     await session.run_turn("hi", model=LARGE)
 
-    assert recorder.calls[0].history[0].text == "hi"
+    assert recorder.calls[0].messages[0].text == "hi"
     assert recorder.calls[0].model == LARGE
     assert await texts(session) == ["hi", "echo: hi"]
 
@@ -140,7 +140,7 @@ async def test_an_empty_or_blank_message_is_refused_and_nothing_is_stored(text: 
     with pytest.raises(NotAllowedError, match="Cannot send message: it is empty"):
         await session.run_turn(text)
 
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_an_offered_tool_list_replaces_the_agents_tools() -> None:
@@ -179,7 +179,7 @@ async def test_agent_receives_the_model_with_the_agents_params_merged_in() -> No
         {"temperature": 0.9, "max_tokens": 50},
         {"temperature": 0.9, "max_tokens": 50},
     ]
-    assert recorder.calls[0].model.litellm_model_id == "test/large"
+    assert recorder.calls[0].model.litellm_id == "test/large"
 
 
 async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> None:
@@ -192,8 +192,8 @@ async def test_failed_turn_raises_keeps_usage_and_leaves_history_unchanged() -> 
     with pytest.raises(TurnFailedError, match="boom"):
         await session.run_turn("hi")
 
-    assert await session.messages() == []
-    assert tokens(await session.spend()) == (3, 1)
+    assert await session.get_messages() == []
+    assert tokens(await session.get_spend()) == (3, 1)
 
 
 async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> None:
@@ -202,8 +202,8 @@ async def test_unexpected_exception_also_fails_the_turn_with_zero_usage() -> Non
     with pytest.raises(TurnFailedError, match=r"^RuntimeError$"):
         await session.run_turn("hi")
 
-    assert await session.messages() == []
-    assert await session.spend() == Spend()
+    assert await session.get_messages() == []
+    assert await session.get_spend() == Spend()
 
 
 async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run() -> None:
@@ -226,6 +226,21 @@ async def test_second_turn_in_a_busy_session_is_rejected_but_other_sessions_run(
 
     assert await texts(busy) == ["one", "echo: one"]
     assert await texts(other) == ["elsewhere", "echo: elsewhere"]
+
+
+async def test_a_blank_message_is_refused_before_the_session_is_claimed() -> None:
+    blocker = BlockingAgent(instructions="Be brief.", name="helper", model=SMALL)
+    busy = await start_session(make_harness(blocker), blocker)
+
+    async with asyncio.timeout(5):
+        first_turn_task = asyncio.create_task(busy.run_turn("one"))
+        await blocker.started.get()
+
+        with pytest.raises(NotAllowedError, match="it is empty"):
+            await busy.run_turn(" ")
+
+        blocker.release.set()
+        await first_turn_task
 
 
 async def test_session_accepts_a_new_turn_after_a_failed_one() -> None:
@@ -270,7 +285,7 @@ async def test_a_session_deleted_from_the_session_store_raises_when_read() -> No
     await store.delete_session(session.id)
 
     with pytest.raises(SessionNotFoundError, match=session.id):
-        await session.messages()
+        await session.get_messages()
 
 
 async def test_a_completed_turn_stores_the_context_its_last_model_call_ended_with() -> None:
@@ -338,8 +353,8 @@ async def test_a_cancelled_turn_is_stored_as_failed_with_the_spend_of_its_finish
     assert stored.user_message.text == "hi"
     assert stored.response_messages == []
     assert by_model(stored) == SPENT
-    assert await session.messages() == []
-    assert await session.spend() == SPENT["test/small"]
+    assert await session.get_messages() == []
+    assert await session.get_spend() == SPENT["test/small"]
 
 
 async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_session() -> None:
@@ -361,7 +376,7 @@ async def test_a_cancelled_turn_leaves_the_context_size_alone_and_frees_the_sess
     turn = await session.run_turn("three")
 
     assert turn.response_messages
-    assert [m.text for m in await session.messages() if m.role == "user"] == ["one", "three"]
+    assert [m.text for m in await session.get_messages() if m.role == "user"] == ["one", "three"]
 
 
 async def test_a_cancellation_during_a_slow_save_stops_it_and_frees_the_session() -> None:
@@ -392,7 +407,7 @@ async def test_an_agent_that_returns_no_list_of_messages_fails_the_turn(
         await session.run_turn("hi")
 
     assert str(caught.value) == expected
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_an_agent_that_returns_no_messages_fails_the_turn_which_keeps_its_spend() -> None:
@@ -410,4 +425,4 @@ async def test_an_agent_that_returns_no_messages_fails_the_turn_which_keeps_its_
     [stored] = (await store.get_conversation(session.id)).turns
     assert stored.response_messages == []
     assert stored.spend == FAKE_SPEND
-    assert await session.messages() == []
+    assert await session.get_messages() == []

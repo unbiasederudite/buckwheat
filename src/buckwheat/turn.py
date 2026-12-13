@@ -4,8 +4,9 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from buckwheat.messages import Message
-from buckwheat.spend import ModelCall, Spend
+from buckwheat.message import Message
+from buckwheat.model.model_call import ModelCall
+from buckwheat.model.spend import Spend
 from buckwheat.strict import StrictModel
 
 

@@ -30,7 +30,7 @@ async def test_the_turn_has_the_agents_defaults_if_nothing_is_chosen() -> None:
     [call] = agent.calls
     assert call.model == SMALL
     assert list(call.tools) == ["add"]
-    assert call.history[-1].text == "hello"
+    assert call.messages[-1].text == "hello"
 
 
 async def test_the_turn_has_the_chosen_model_and_tools() -> None:
@@ -77,7 +77,7 @@ async def test_a_bad_request_is_refused_and_nothing_runs_or_is_stored(
         await session.run_turn(agent, text, tools=tools)
 
     assert agent.calls == []
-    assert await session.messages() == []
+    assert await session.get_messages() == []
 
 
 async def test_a_busy_session_refuses_the_turn_without_running_the_agent() -> None:

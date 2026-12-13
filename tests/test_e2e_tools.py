@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from buckwheat.messages import Message, TextPart, ToolCallPart, ToolResultPart
+from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
 from e2e_support import open_session, tool_agent
 from fakes import by_model, python_tool, without_ids
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
@@ -117,12 +117,12 @@ async def test_a_turn_adds_up_the_spend_of_every_model_call_in_its_loop(
 
     turn = await session.run_turn("What is 2 + 3?")
 
-    [(answered_model_id, spend)] = by_model(turn).items()
-    assert answered_model_id == "gpt-4o-mini-2024-07-18"
+    [(model_id, spend)] = by_model(turn).items()
+    assert model_id == "gpt-4o-mini-2024-07-18"
     assert (spend.input_tokens, spend.output_tokens) == (50, 11)
     assert spend.cost_usd is not None
     assert spend.cost_usd > 0
-    assert await session.spend() == turn.spend
+    assert await session.get_spend() == turn.spend
 
 
 async def test_the_next_turn_sends_the_earlier_tool_exchange_back_to_the_model(
@@ -348,4 +348,4 @@ async def test_many_turns_keep_a_growing_history_in_order(
         "answer 2",
     ]
     assert last[-1]["content"] == "question 14"
-    assert len(await session.messages()) == 30
+    assert len(await session.get_messages()) == 30

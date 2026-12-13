@@ -27,8 +27,8 @@ from fakes import (
     tokens,
 )
 
-WINDOWED_SMALL = Model(litellm_model_id="test/small", context_window=100)
-WINDOWED_LARGE = Model(litellm_model_id="test/large", context_window=200)
+WINDOWED_SMALL = Model(litellm_id="test/small", context_window=100)
+WINDOWED_LARGE = Model(litellm_id="test/large", context_window=200)
 AGENT = HELPER.model_copy(update={"model": WINDOWED_SMALL})
 
 
@@ -118,7 +118,7 @@ async def test_a_compaction_that_returns_none_leaves_the_turns_alone() -> None:
     await send(session, 5)
 
     assert len((await store.get_conversation(session.id)).turns) == 5
-    assert len(await session.messages()) == 10
+    assert len(await session.get_messages()) == 10
 
 
 async def test_the_turns_a_compaction_returns_take_the_place_of_all_the_turns() -> None:
@@ -142,7 +142,7 @@ async def test_the_agent_gets_the_summary_the_kept_turns_and_the_new_message() -
 
     await session.run_turn("turn 3")
 
-    assert [m.text for m in agent.calls[-1].history] == [
+    assert [m.text for m in agent.calls[-1].messages] == [
         "SUMMARY",
         "turn 2",
         "echo: turn 2",
@@ -154,7 +154,7 @@ async def test_the_messages_after_a_compaction_are_those_of_the_kept_turns_only(
     session = await open_session(FakeCompactor(after_turns=3, keep=1))
     await send(session, 4)
 
-    assert [m.text for m in await session.messages()] == [
+    assert [m.text for m in await session.get_messages()] == [
         "turn 2",
         "echo: turn 2",
         "turn 3",
@@ -173,13 +173,15 @@ async def test_the_cost_of_the_compaction_lands_on_the_turn_that_needed_it() -> 
 
 
 async def test_a_failed_compaction_fails_the_turn_keeps_its_cost_and_changes_no_turns() -> None:
-    compactor = FakeCompactor(after_turns=2, error=ModelFailedError("Cannot read reply: no text"))
+    compactor = FakeCompactor(
+        after_turns=2, error=ModelFailedError("Cannot read response: no text")
+    )
     store = InMemorySessionStore()
     session = await open_session(compactor, store)
     await send(session, 2)
     before = (await store.get_conversation(session.id)).turns
 
-    with pytest.raises(TurnFailedError, match="Cannot read reply: no text"):
+    with pytest.raises(TurnFailedError, match="Cannot read response: no text"):
         await session.run_turn("turn 2")
 
     [*kept, failed] = (await store.get_conversation(session.id)).turns
@@ -190,7 +192,9 @@ async def test_a_failed_compaction_fails_the_turn_keeps_its_cost_and_changes_no_
 
 
 async def test_a_failure_of_the_compaction_is_labeled_and_keeps_its_cause() -> None:
-    compactor = FakeCompactor(after_turns=2, error=ModelFailedError("Cannot read reply: no text"))
+    compactor = FakeCompactor(
+        after_turns=2, error=ModelFailedError("Cannot read response: no text")
+    )
     session = await open_session(compactor)
     await send(session, 2)
 
@@ -199,7 +203,7 @@ async def test_a_failure_of_the_compaction_is_labeled_and_keeps_its_cause() -> N
 
     assert str(error.value) == (
         "CompactorFailedError: Cannot compact conversation "
-        "(Caused by ModelFailedError: Cannot read reply: no text)"
+        "(Caused by ModelFailedError: Cannot read response: no text)"
     )
     failure = error.value.__cause__
     assert isinstance(failure, CompactorFailedError)
@@ -224,7 +228,7 @@ async def test_a_session_without_compaction_never_compacts() -> None:
 
     await send(session, 5)
 
-    assert len(await session.messages()) == 10
+    assert len(await session.get_messages()) == 10
 
 
 async def test_a_compaction_with_no_model_call_can_just_drop_the_old_turns() -> None:
@@ -235,7 +239,7 @@ async def test_a_compaction_with_no_model_call_can_just_drop_the_old_turns() -> 
 
     turn = await session.run_turn("turn 3")
 
-    assert [m.text for m in agent.calls[-1].history] == ["turn 2", "echo: turn 2", "turn 3"]
+    assert [m.text for m in agent.calls[-1].messages] == ["turn 2", "echo: turn 2", "turn 3"]
     assert list(by_model(turn)) == ["test/small"]  # only the Agent called a model
 
 

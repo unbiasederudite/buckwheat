@@ -15,7 +15,8 @@ from buckwheat.exceptions import (
     TurnFailedError,
 )
 from buckwheat.session.stored_session import StoredSession
-from buckwheat.session.turn_runner import TurnRequest, TurnRunner
+from buckwheat.session.turn_request import TurnRequest
+from buckwheat.session.turn_runner import TurnRunner
 from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.tools.python import PythonTool
 from buckwheat.turn import Turn
@@ -79,7 +80,7 @@ async def test_a_completed_turn_is_returned_and_stored_with_everything_known_abo
     assert (await store.get_conversation(session_id)).turns == [turn]
     assert turn.id
     assert turn.agent_name == "helper"
-    assert list(by_model(turn)) == [SMALL.litellm_model_id]
+    assert list(by_model(turn)) == [SMALL.litellm_id]
     assert turn.user_message.text == "hello"
     assert [message.text for message in turn.response_messages] == ["echo: hello"]
     assert tokens(turn.spend) == FAKE_TOKENS
@@ -116,6 +117,15 @@ def test_a_request_without_a_model_or_tools_has_those_of_the_agent() -> None:
     assert request.effective_tools == {ADD.name: ADD}
 
 
+async def test_the_agent_is_given_the_user_message_that_the_turn_stores() -> None:
+    agent = RecordingAgent(instructions="Be brief.", name="helper", model=LARGE)
+    runner, _, _ = await open_runner()
+
+    turn = await run(runner, agent)
+
+    assert agent.calls[0].messages[-1] == turn.user_message
+
+
 async def test_every_turn_gets_an_id_of_its_own() -> None:
     runner, _, _ = await open_runner()
 
@@ -131,7 +141,7 @@ async def test_a_request_without_a_model_or_tools_uses_those_of_the_agent() -> N
     turn = await runner.run(TurnRequest(agent, "hello"))
 
     [call] = agent.calls
-    assert call.model.litellm_model_id == LARGE.litellm_model_id
+    assert call.model.litellm_id == LARGE.litellm_id
     assert list(call.tools) == ["add"]
     assert list(by_model(turn)) == ["test/large"]
 
@@ -152,7 +162,7 @@ async def test_the_agent_gets_the_completed_turns_and_then_the_new_message() -> 
     await run(runner, agent, "new")
 
     [call] = agent.calls
-    assert [message.text for message in call.history] == ["old", "re: old", "new"]
+    assert [message.text for message in call.messages] == ["old", "re: old", "new"]
 
 
 async def test_a_failed_turn_is_stored_with_its_spend_and_raised_as_a_turn_error() -> None:
@@ -221,7 +231,7 @@ async def test_the_run_and_the_save_log_their_own_events_with_the_same_turn_id(
 
     turn = await run(runner)
 
-    finished, saved = logged(caplog, "turn_finished"), logged(caplog, "turn_saved")
+    finished, saved = logged(caplog, "turn_finished"), logged(caplog, "turn_save_finished")
     assert (finished.name, saved.name) == (
         "buckwheat.session.turn_runner",
         "buckwheat.session.turn_saver",
@@ -249,7 +259,7 @@ async def test_a_failed_run_logs_a_warning_with_its_error_and_is_still_saved(
     assert (finished.levelno, finished.status) == (logging.WARNING, "failed")  # type: ignore[attr-defined]
     assert finished.exc_info is not None
     assert finished.exc_info[1] is error
-    assert logged(caplog, "turn_saved").status == "completed"  # type: ignore[attr-defined]
+    assert logged(caplog, "turn_save_finished").status == "completed"  # type: ignore[attr-defined]
 
 
 async def test_a_save_that_fails_leaves_the_run_logged_as_completed(
@@ -262,7 +272,7 @@ async def test_a_save_that_fails_leaves_the_run_logged_as_completed(
         await run(runner)
 
     assert logged(caplog, "turn_finished").status == "completed"  # type: ignore[attr-defined]
-    saved = logged(caplog, "turn_saved")
+    saved = logged(caplog, "turn_save_finished")
     assert (saved.levelno, saved.status) == (logging.WARNING, "failed")  # type: ignore[attr-defined]
 
 
