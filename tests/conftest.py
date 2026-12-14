@@ -3,6 +3,7 @@
 import ipaddress
 import logging
 import os
+import random
 import socket
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -69,31 +70,29 @@ def _no_internet_unless_live(
     monkeypatch.setattr(socket.socket, "sendto", sendto)
 
 
-@pytest.fixture(autouse=True)
-def _restore_the_agent_logger() -> Iterator[None]:
-    """Undo the logging setup of a test: a logger is shared by the whole process."""
-    logger = logging.getLogger("buckwheat")
-    handlers, level, propagate = list(logger.handlers), logger.level, logger.propagate
-    yield
-    logger.handlers[:] = handlers
-    logger.setLevel(level)
-    logger.propagate = propagate
+@pytest.fixture
+def providers() -> Iterator[list[ScriptedProvider]]:
+    """The local providers a test started, stopped when the test ends."""
+    started: list[ScriptedProvider] = []
+    yield started
+    for provider in started:
+        provider.close()
+    for provider in started:
+        assert provider.unscripted_requests == 0, "the provider got more requests than replies"
+        assert provider.wrong_path_requests == 0, "the provider got a request for another path"
 
 
 @pytest.fixture
-def scripted(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., ScriptedProvider]]:
-    """Start a local provider that plays the given replies; stopped when the test ends."""
-    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
-    started: list[ScriptedProvider] = []
+def scripted(
+    fake_api_key: None, providers: list[ScriptedProvider]
+) -> Callable[..., ScriptedProvider]:
+    """Start a local provider that plays the given replies."""
 
     def start(*replies: Reply) -> ScriptedProvider:
-        provider = ScriptedProvider(list(replies)).start()
-        started.append(provider)
-        return provider
+        providers.append(ScriptedProvider(list(replies)).start())
+        return providers[-1]
 
-    yield start
-    for provider in started:
-        provider.close()
+    return start
 
 
 @pytest.fixture
@@ -104,18 +103,33 @@ def fake_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def serve(
-    fake_api_key: None,
-) -> Iterator[Callable[[Callable[[dict[str, Any]], Reply]], ScriptedProvider]]:
-    """Start a local provider that answers with a function; stopped when the test ends."""
-    servers: list[ScriptedProvider] = []
+    fake_api_key: None, providers: list[ScriptedProvider]
+) -> Callable[[Callable[[dict[str, Any]], Reply]], ScriptedProvider]:
+    """Start a local provider that answers with a function."""
 
     def start(responder: Callable[[dict[str, Any]], Reply]) -> ScriptedProvider:
-        servers.append(ScriptedProvider([], responder=responder).start())
-        return servers[-1]
+        providers.append(ScriptedProvider([], responder=responder).start())
+        return providers[-1]
+
+    return start
+
+
+@pytest.fixture
+def smart_provider(fake_api_key: None) -> Iterator[Callable[..., Any]]:
+    """Start a `SmartProvider` with the given context windows; stopped when the test ends."""
+    from fakes import SUMMARY_INSTRUCTIONS
+    from fuzz_support import SmartProvider
+
+    started: list[SmartProvider] = []
+
+    def start(small: int, large: int, **fields: Any) -> SmartProvider:
+        windows = {"gpt-4o-mini": small, "gpt-4o": large}
+        started.append(SmartProvider(windows, SUMMARY_INSTRUCTIONS, random.Random(0), **fields))  # noqa: S311
+        return started[-1]
 
     yield start
-    for server in servers:
-        server.close()
+    for provider in started:
+        provider.close()
 
 
 @pytest.fixture
@@ -124,7 +138,7 @@ def record_debug_logs(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="buckwheat")
 
 
-@pytest.fixture(params=["complete", "acomplete"])
+@pytest.fixture(params=["run", "arun"])
 def method(request: pytest.FixtureRequest) -> str:
-    """The Model method under test: the sync one or the async one."""
+    """The CompletionRunner method under test: `run` or `arun`."""
     return str(request.param)

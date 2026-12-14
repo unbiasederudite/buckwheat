@@ -1,6 +1,6 @@
 [project]
 name = "buckwheat"
-version = "0.1.1"
+version = "0.2.0"
 description = "A multi-framework agent harness library for Python."
 readme = "README.md"
 license = "MIT"
@@ -9,6 +9,7 @@ authors = [
     { name = "Mykhailo Stasiuk", email = "erudite1854@proton.me" }
 ]
 requires-python = ">=3.13"
+keywords = ["agent-harness", "harness", "ai-agents", "agents", "agentic-ai", "llm", "langgraph", "litellm", "python"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

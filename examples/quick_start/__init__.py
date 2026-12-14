@@ -1,1 +1,1 @@
-"""The example of the quick start: a LangGraph Agent with one Tool."""
+"""The quick start example: a LangGraph Agent with one Tool."""

@@ -16,6 +16,7 @@ from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 from pdoc import doc, render
 from pdoc.doc_types import empty
 from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 _PACKAGE = "buckwheat"
 _OUTPUT_PATH = Path(__file__).parent.parent / "site"
@@ -76,9 +77,18 @@ def _correct_fields(page_class: doc.Class, model: type[BaseModel]) -> None:
         field = model.model_fields.get(member.name)
         if field is not None and isinstance(member, doc.Variable):
             member.annotation = _with_bars(types[member.name])
-            member.default_value = (
-                empty if field.is_required() else field.get_default(call_default_factory=True)
-            )
+            member.default_value = empty if field.is_required() else _shown_default(field)
+
+
+class _Generated:
+    def __repr__(self) -> str:
+        return "<generated>"
+
+
+def _shown_default(field: FieldInfo) -> Any:
+    default = field.get_default(call_default_factory=True)
+    # A default made anew each time, such as an id, must not show one example as its value.
+    return default if default == field.get_default(call_default_factory=True) else _Generated()
 
 
 def _with_bars(annotation: Any) -> Any:

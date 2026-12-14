@@ -1,13 +1,24 @@
 """LangGraph factories used by the tests: `build_graph(llm)` or `build_graph(llm, tools)`."""
 
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
+
+from buckwheat.agents.langgraph import LangGraphAgent
+from buckwheat.exceptions import ModelFailedError
+from fakes import SMALL
 
 Graph = CompiledStateGraph[Any, Any, Any, Any]
 
@@ -25,17 +36,13 @@ def build_single(llm: BaseChatModel) -> Graph:
     return builder.compile()
 
 
-def build_runaway(llm: BaseChatModel) -> Graph:
-    """Build one node that asks the chat model and always runs again: a loop that never ends."""
-
-    async def call_model(state: MessagesState) -> dict[str, list[Any]]:
-        return {"messages": [await llm.ainvoke(state["messages"])]}
-
-    builder = StateGraph(MessagesState)
-    builder.add_node("call_model", call_model)
-    builder.add_edge(START, "call_model")
-    builder.add_edge("call_model", "call_model")
-    return builder.compile()
+def make_langgraph_agent(
+    entrypoint: Callable[..., Any] = build_single, **fields: Any
+) -> LangGraphAgent:
+    """Make a LangGraph Agent named `helper` that runs the graph the entrypoint builds."""
+    return LangGraphAgent(
+        instructions="Be brief.", name="helper", model=SMALL, entrypoint=entrypoint, **fields
+    )
 
 
 def build_single_sync(llm: BaseChatModel) -> Graph:
@@ -98,6 +105,38 @@ def build_silent(llm: BaseChatModel) -> Graph:
     return builder.compile()
 
 
+def build_empty_reply(llm: BaseChatModel) -> Graph:
+    """Build one node that replies with an AI message that has no text and no tool calls."""
+
+    def reply(state: MessagesState) -> dict[str, list[AIMessage]]:
+        return {"messages": [AIMessage(content="")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    return builder.compile()
+
+
+def build_answers_then_checks(llm: BaseChatModel) -> Graph:
+    """Build a node that answers, then one that checks the answer and adds nothing."""
+
+    async def answer(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await llm.ainvoke(state["messages"])]}
+
+    async def check(state: MessagesState) -> dict[str, list[Any]]:
+        await llm.ainvoke(f"Is this polite? {state['messages'][-1].text}")
+        return {"messages": []}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("answer", answer)
+    builder.add_node("check", check)
+    builder.add_edge(START, "answer")
+    builder.add_edge("answer", "check")
+    builder.add_edge("check", END)
+    return builder.compile()
+
+
 def build_calls_but_adds_nothing(llm: BaseChatModel) -> Graph:
     """Build one node that calls the chat model and then adds no message."""
 
@@ -137,6 +176,26 @@ def build_raises(llm: BaseChatModel) -> Graph:
     raise ValueError(msg)
 
 
+def build_raises_a_package_error(llm: BaseChatModel) -> Graph:
+    """Raise one of the package's own errors from the builder."""
+    msg = "own error"
+    raise ModelFailedError(msg)
+
+
+def build_node_raises_a_package_error(llm: BaseChatModel) -> Graph:
+    """Build a graph whose one node raises one of the package's own errors when it runs."""
+
+    def reply(state: MessagesState) -> dict[str, list[AIMessage]]:
+        msg = "own error"
+        raise ModelFailedError(msg)
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    return builder.compile()
+
+
 def build_not_a_graph(llm: BaseChatModel) -> int:
     """Build something that is not a graph."""
     return 42
@@ -159,13 +218,31 @@ def build_trimming(llm: BaseChatModel) -> Graph:
     return builder.compile()
 
 
-def build_reply_with_a_guessable_id(llm: BaseChatModel) -> Graph:
-    """Build one node that replies with a message whose id looks like an input id."""
+def build_adds_other_roles(llm: BaseChatModel) -> Graph:
+    """Build one node that adds a user and a system message before its reply."""
 
-    def reply(state: MessagesState) -> dict[str, list[AIMessage]]:
-        return {"messages": [AIMessage(content="the reply", id="history-0")]}
+    def reply(state: MessagesState) -> dict[str, list[Any]]:
+        notes = [HumanMessage(content="a note"), SystemMessage(content="a rule")]
+        return {"messages": [*notes, AIMessage(content="the reply")]}
 
     builder = StateGraph(MessagesState)
+    builder.add_node("reply", reply)
+    builder.add_edge(START, "reply")
+    builder.add_edge("reply", END)
+    return builder.compile()
+
+
+class PlainState(TypedDict):
+    messages: list[Any]
+
+
+def build_without_message_ids(llm: BaseChatModel) -> Graph:
+    """Build one node whose state keeps messages as given, so that its reply has no id."""
+
+    def reply(state: PlainState) -> dict[str, list[Any]]:
+        return {"messages": [*state["messages"], AIMessage(content="the reply")]}
+
+    builder = StateGraph(PlainState)
     builder.add_node("reply", reply)
     builder.add_edge(START, "reply")
     builder.add_edge("reply", END)
@@ -225,12 +302,12 @@ def build_with_two_required_options(llm: BaseChatModel, first: int, second: int)
 
 @tool
 def script_only_tool(text: str) -> str:
-    """A tool the script defines itself; it is not in the configuration."""
+    """A tool the script defines itself; the Agent is not given it."""
     return text
 
 
-def build_with_unconfigured_tool(llm: BaseChatModel) -> Graph:
-    """Build a graph whose model is bound to a tool that is not configured."""
+def build_with_unoffered_tool(llm: BaseChatModel) -> Graph:
+    """Build a graph whose model is bound to a tool that was not given to the Agent."""
     model = llm.bind_tools([script_only_tool])
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:

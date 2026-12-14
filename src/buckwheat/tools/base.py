@@ -5,12 +5,12 @@ import logging
 import time
 from abc import abstractmethod
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import Any, final
 
 from pydantic import Field
 
 from buckwheat.exceptions import ToolFailedError
-from buckwheat.logs import current_turn_fields, milliseconds_since
+from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.plugin import Plugin
 
 logger = logging.getLogger(__name__)
@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 class Tool(Plugin):
     """A capability that a model can call."""
 
-    _plugins: ClassVar[dict[str, type[Plugin]]] = {}
-    _package_name: ClassVar[str] = "buckwheat.tools"
+    name: str = Field(min_length=1)
+    """The name a model calls the Tool by."""
 
     timeout: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
     """The most seconds one call may take; no limit if not set."""
@@ -38,11 +38,11 @@ class Tool(Plugin):
     def input_schema(self) -> dict[str, Any]:
         """The JSON schema of the arguments."""
 
-    async def call(self, tool_name: str, arguments: Mapping[str, Any]) -> str:
+    @final
+    async def call(self, arguments: Mapping[str, Any]) -> str:
         """Call the Tool, applying its limits.
 
         Args:
-            tool_name: The name of the Tool.
             arguments: The arguments, by name.
 
         Returns:
@@ -50,7 +50,7 @@ class Tool(Plugin):
 
         Raises:
             ToolFailedError: If the call fails or times out.
-            Exception: Other errors from the plugin pass through unchanged.
+            Exception: Other errors of the Tool pass through unchanged.
         """
         started = time.monotonic()
         timeout = asyncio.timeout(self.timeout)
@@ -61,15 +61,15 @@ class Tool(Plugin):
             except TimeoutError as error:
                 if not timeout.expired():
                     raise  # The Tool's own timeout error, not this timeout.
-                msg = f"Cannot run tool: timed out after {self.timeout} seconds"
+                msg = f"Cannot run tool: timed out after {self.timeout} seconds ('timeout')"
                 raise ToolFailedError(msg) from error
         except asyncio.CancelledError:
             logger.debug(
                 "tool_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "cancelled",
-                    "tool_name": tool_name,
+                    "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
                 },
             )
@@ -78,9 +78,9 @@ class Tool(Plugin):
             logger.warning(
                 "tool_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
-                    "tool_name": tool_name,
+                    "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
                 },
                 exc_info=error,
@@ -89,9 +89,9 @@ class Tool(Plugin):
         logger.debug(
             "tool_call_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
-                "tool_name": tool_name,
+                "tool_name": self.name,
                 "duration_ms": milliseconds_since(started),
             },
         )
@@ -116,7 +116,7 @@ class Tool(Plugin):
 
 
 def cap_text(text: str, limit: int) -> str:
-    """Cut a long text and mark the cut.
+    """Cap a text that is too long and mark the cut.
 
     Args:
         text: The text.

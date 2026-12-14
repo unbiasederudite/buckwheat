@@ -15,6 +15,3 @@ dist/
 .env
 .env.*
 !.env.example
-
-# Local configuration
-/config.json

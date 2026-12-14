@@ -1,54 +1,75 @@
 """What several log test files share: the schema, a logged conversation, a failing one."""
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from buckwheat.exceptions import TurnFailedError
-from e2e_support import build_manager, make_config, print_logs, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS
+from e2e_support import Serve, make_agent, make_compactor, make_model, wait_until
+from fakes import (
+    SUMMARY_INSTRUCTIONS,
+    AgentSession,
+    make_harness,
+    make_session,
+    python_tool,
+    start_session,
+)
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
+from tool_samples import sleeping
 
-HEAD = {"time", "level", "logger", "event"}
+# What every log record has; the rest are the fields an event adds with `extra`.
+STANDARD_ATTRIBUTES = frozenset(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
 
 TURN_FIELDS = {"session_id", "turn_id", "agent_name"}
 
-# event, with " failed" if its failure has other fields:
-# (levels it may have, the fields it always has beside HEAD and the ids)
+# The events made outside a Turn: they have no Turn fields (no turn_id, no agent_name).
+OUTSIDE_A_TURN = {"session_created", "session_deleted"}
+
+TURN_END_FIELDS = {
+    "requested_litellm_id",
+    "offered_tool_names",
+    "status",
+    "duration_ms",
+    "input_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "cost_usd",
+}
+
+# event, with " failed" or " cancelled" if that ending has other fields:
+# (levels it may have, the fields it always has beside the ids)
 SCHEMA: dict[str, tuple[set[str], set[str]]] = {
-    "startup": ({"info"}, {"agent_names", "model_names", "tool_names", "compaction", "memory"}),
-    "session_created": ({"info"}, {"session_id", "agent_name"}),
-    "turn_finished": (
-        {"info", "warning"},
-        {
-            "requested_model_id",
-            "offered_tool_names",
-            "status",
-            "duration_ms",
-            "input_tokens",
-            "output_tokens",
-            "cost_usd",
-        },
-    ),
+    "session_created": ({"info"}, {"session_id"}),
+    "session_deleted": ({"info"}, {"session_id"}),
+    "turn_finished": ({"info", "warning"}, TURN_END_FIELDS),
+    "turn_finished cancelled": ({"info"}, TURN_END_FIELDS),
+    "turn_save_finished": ({"debug", "info"}, {"status", "duration_ms"}),
+    "turn_save_finished failed": ({"warning"}, {"status", "duration_ms"}),
     "model_call_finished": (
         {"debug"},
         {
             "status",
-            "requested_model_id",
-            "answered_model_id",
+            "requested_litellm_id",
+            "responded_model_id",
             "input_tokens",
             "output_tokens",
+            "reasoning_tokens",
             "cost_usd",
             "duration_ms",
             "finish_reason",
         },
     ),
-    "model_call_finished failed": ({"warning"}, {"status", "requested_model_id", "duration_ms"}),
+    "model_call_finished failed": ({"warning"}, {"status", "requested_litellm_id", "duration_ms"}),
+    "model_call_finished cancelled": (
+        {"debug"},
+        {"status", "requested_litellm_id", "duration_ms"},
+    ),
     "tool_call_finished": ({"debug", "warning"}, {"status", "tool_name", "duration_ms"}),
+    "tool_call_finished cancelled": ({"debug"}, {"status", "tool_name", "duration_ms"}),
     "compaction_finished": (
         {"info"},
         {
@@ -59,14 +80,86 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
         },
     ),
     "compaction_finished failed": ({"warning"}, {"status", "duration_ms"}),
+    "compaction_finished cancelled": ({"info"}, {"status", "duration_ms"}),
 }
 
-OPTIONAL = {"exception"}  # the formatter adds it to an event logged with `exc_info`
+
+def ours(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """Get the records of the package, not those of LiteLLM or any other library."""
+    return [r for r in caplog.records if r.name.startswith("buckwheat.")]
 
 
-def kind(event: dict[str, Any]) -> str:
-    failed = f"{event['event']} failed"
-    return failed if event.get("status") == "failed" and failed in SCHEMA else event["event"]
+def fields_of(record: logging.LogRecord) -> dict[str, Any]:
+    """Get the fields an event added to its record with `extra`."""
+    return {k: v for k, v in record.__dict__.items() if k not in STANDARD_ATTRIBUTES}
+
+
+def kind(record: logging.LogRecord) -> str:
+    """Get the key of the record in SCHEMA: its event, plus its status if that has one."""
+    event = record.getMessage()
+    ended = f"{event} {getattr(record, 'status', None)}"
+    return ended if ended in SCHEMA else event
+
+
+def error_text(record: logging.LogRecord) -> str:
+    """Get the traceback of a record's error, as any formatter writes it; empty if it has none."""
+    return logging.Formatter().formatException(record.exc_info) if record.exc_info else ""
+
+
+def whole_text(record: logging.LogRecord) -> str:
+    """Get everything a formatter could write of a record: all its attributes and its traceback."""
+    return repr(record.__dict__) + logging.Formatter().format(record)
+
+
+def without_errors(record: logging.LogRecord) -> str:
+    """Get the record as text, minus its error (`exc_info` and `exc_text`)."""
+    kept = {k: v for k, v in record.__dict__.items() if k not in {"exc_info", "exc_text"}}
+    return repr(kept)
+
+
+NUMBERS = {
+    "duration_ms",
+    "input_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "turns_before",
+    "turns_after",
+}
+LISTS = {"offered_tool_names"}
+TEXTS = {
+    "session_id",
+    "turn_id",
+    "agent_name",
+    "tool_name",
+    "requested_litellm_id",
+    "responded_model_id",
+    "status",
+    "finish_reason",
+}
+
+
+def check_schema(record: logging.LogRecord, *, complete: bool = True) -> None:
+    """Check a record of the package against SCHEMA, and that its fields are plain JSON values.
+
+    A real provider may leave out a field, so a live test passes `complete=False`.
+    """
+    levels, fields = SCHEMA[kind(record)]
+    in_turn = record.getMessage() not in OUTSIDE_A_TURN
+    given = fields_of(record)
+    expected = fields | (TURN_FIELDS if in_turn else set())
+    assert set(given) <= expected, given
+    assert not complete or expected <= set(given), given
+    assert record.levelname.lower() in levels, record
+    assert record.name.startswith("buckwheat."), record
+    # an application that formats records as JSON needs no `default=` for any value
+    assert json.loads(json.dumps(given)) == given, given
+    for key, value in given.items():
+        if key in NUMBERS:
+            assert type(value) is int, (key, given)  # a bool would not do
+        elif key in LISTS:
+            assert isinstance(value, list), (key, given)
+        elif key in TEXTS and value is not None:
+            assert isinstance(value, str), (key, given)
 
 
 # Text that is somebody's data: even at DEBUG it reaches a log line only inside an error's text.
@@ -100,32 +193,59 @@ def respond(request: dict[str, Any]) -> Reply:
 
 
 async def run_scenario(
-    tmp_path: Path, provider: ScriptedProvider, capsys: pytest.CaptureFixture[str]
-) -> list[dict[str, Any]]:
-    agent = {**tool_agent(["repeat", "leaks_secret"]), "instructions": INSTRUCTIONS}
-    compaction = {
-        "type": "summarize",
-        "model_name": "small",
-        "instructions": SUMMARY_INSTRUCTIONS,
-        "threshold": 0.8,
-        "keep_recent_turns": 1,
-    }
-    config = make_config(provider, agents={"assistant": agent}, compaction=compaction)
-    config["models"]["small"]["context_window"] = 60
-    print_logs()
-    session = await build_manager(tmp_path, config).create_session("assistant")
+    provider: ScriptedProvider, caplog: pytest.LogCaptureFixture
+) -> list[logging.LogRecord]:
+    model = make_model(provider, context_window=60)
+    agent = make_agent(
+        model,
+        [python_tool("repeat"), python_tool("leaks_secret")],
+        instructions=INSTRUCTIONS,
+        compactor=make_compactor(model),
+    )
+    harness = make_harness()
+    session = await start_session(harness, agent)
 
-    await session.send_turn(f"{USER} please use the tool")
-    await session.send_turn("reveal the secret")
+    await session.run_turn(f"{USER} please use the tool")
+    await session.run_turn("reveal the secret")
     with pytest.raises(TurnFailedError):
-        await session.send_turn("explode now")
+        await session.run_turn("explode now")
+    await harness.delete_session(session.id)
 
-    lines = capsys.readouterr().err.splitlines()
-    return [json.loads(line) for line in lines if line.startswith("{")]
+    return ours(caplog)
 
 
-def named(events: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
-    return [event for event in events if event["event"] == name]
+async def cancel_scenario(
+    serve: Serve, caplog: pytest.LogCaptureFixture
+) -> list[logging.LogRecord]:
+    """Cancel a Turn while its summary is being made, then another while its tool sleeps."""
+    sleeping.clear()
+    summary_is_held = [True]
+
+    def respond_and_hold(request: dict[str, Any]) -> Reply:
+        messages = request["messages"]
+        if messages[0]["content"] == SUMMARY_INSTRUCTIONS:
+            return text_reply(SUMMARY, hold=summary_is_held[0])
+        if "sleep" in messages[-1]["content"] and messages[-1]["role"] == "user":
+            return tool_reply(("c1", "sleep_async", '{"seconds": 30}'), prompt_tokens=50)
+        return text_reply("ok", prompt_tokens=50, completion_tokens=3)
+
+    server = serve(respond_and_hold)
+    model = make_model(server, context_window=60)
+    agent = make_agent(model, [python_tool("sleep_async")], compactor=make_compactor(model))
+    session = await make_session(agent)
+    await session.run_turn("one")
+    await session.run_turn("two")
+
+    task = asyncio.create_task(session.run_turn("three"))
+    await wait_until(lambda: len(server.requests) == 3)  # the summary, held
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    summary_is_held[0] = False
+    task = asyncio.create_task(session.run_turn("sleep now"))
+    await wait_until(sleeping.is_set)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    return ours(caplog)
 
 
 SUMMARY_SECRET = "summary-secret-text"  # noqa: S105
@@ -139,54 +259,36 @@ class Outcome:
     raised: str
     stored: str
     to_model: str
-    events: list[dict[str, Any]]
+    records: list[logging.LogRecord]
 
 
-def events_of(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
-    lines = capsys.readouterr().err.splitlines()
-    return [json.loads(line) for line in lines if line.startswith("{")]
-
-
-async def stored_error(session: Any) -> str:
-    turns = await session._memory.list_turns(session.session_id)
-    return " ".join(turn.error_message or "" for turn in turns)
+async def stored_turns(session: AgentSession) -> str:
+    turns = (await session.get_conversation()).turns
+    return " ".join(turn.model_dump_json() for turn in turns)
 
 
 def model_input(server: ScriptedProvider) -> str:
     return json.dumps([request["messages"] for request in server.requests])
 
 
-async def summarizer_fails(tmp_path: Path, serve: Any, capsys: Any) -> Outcome:
-    def respond(request: dict[str, Any]) -> Reply:
+async def summarizer_fails(serve: Serve, caplog: pytest.LogCaptureFixture) -> Outcome:
+    def respond_with_a_failed_summary(request: dict[str, Any]) -> Reply:
         if request["messages"][0]["content"] == SUMMARY_INSTRUCTIONS:
             return error_reply(500, SUMMARY_SECRET)
         return text_reply("ok", prompt_tokens=50, completion_tokens=3)
 
-    server = serve(respond)
-    compaction = {
-        "type": "summarize",
-        "model_name": "small",
-        "instructions": SUMMARY_INSTRUCTIONS,
-        "threshold": 0.8,
-        "keep_recent_turns": 1,
-    }
-    config = make_config(server, compaction=compaction)
-    config["models"]["small"]["context_window"] = 60
-    print_logs()
-    session = await build_manager(tmp_path, config).create_session("plain")
-    await session.send_turn("one")
-    await session.send_turn("two")
-    capsys.readouterr()
+    server = serve(respond_with_a_failed_summary)
+    model = make_model(server, context_window=60)
+    session = await make_session(make_agent(model, compactor=make_compactor(model)))
+    await session.run_turn("one")
+    await session.run_turn("two")
+    caplog.clear()
     with pytest.raises(TurnFailedError) as caught:
-        await session.send_turn("three")
+        await session.run_turn("three")
     return Outcome(
         SUMMARY_SECRET,
         str(caught.value),
-        await stored_error(session),
+        await stored_turns(session),
         model_input(server),
-        events_of(capsys),
+        ours(caplog),
     )
-
-
-def events(caplog: pytest.LogCaptureFixture) -> dict[str, logging.LogRecord]:
-    return {record.getMessage(): record for record in caplog.records}

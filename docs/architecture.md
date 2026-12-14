@@ -16,30 +16,28 @@ flowchart TD
 
     subgraph Application["Your application [Container: Python]"]
         App["Your app code<br/>[Component: Python]<br/>Starts conversations"]
-        SessionManager["SessionManager<br/>[Component: Python]<br/>Creates and gets Sessions"]
+        Harness["Harness<br/>[Component: Python]<br/>Creates, gets and deletes Sessions"]
         Session["Session<br/>[Component: Python]<br/>Runs one conversation"]
-        Memory["Memory<br/>[Component: Python plugin family]<br/>Stores Turns"]
-        Compaction["Compaction<br/>[Component: Python plugin family]<br/>Shortens history"]
+        SessionStore["SessionStore<br/>[Component: Python plugin family]<br/>Stores conversations"]
+        Compactor["Compactor<br/>[Component: Python plugin family]<br/>Shortens conversations"]
         Agent["Agent<br/>[Component: Python plugin family]<br/>Produces the response"]
         Tool["Tool<br/>[Component: Python plugin family]<br/>Does work a model asks for"]
-        Model["Model<br/>[Component: Python]<br/>Calls a language model"]
-        SpendLedger["SpendLedger<br/>[Component: Python]<br/>Tracks a Turn's spend"]
+        CompletionRunner["CompletionRunner<br/>[Component: Python]<br/>Calls a language model, records and limits a Turn's model calls"]
     end
     Provider["Model provider<br/>[Software System]<br/>Runs language models"]
 
-    App -->|"creates and gets Sessions with"| SessionManager
+    App -->|"creates, gets and deletes Sessions with"| Harness
     App -->|"sends messages to"| Session
-    SessionManager -->|"creates"| Session
-    SessionManager -->|"creates and looks up Sessions in"| Memory
-    Session -->|"reads and writes Turns in"| Memory
-    Session -.->|"shortens history with"| Compaction
+    Harness -->|"creates"| Session
+    Harness -->|"creates and looks up Sessions in"| SessionStore
+    Session -->|"reads and writes the conversation in"| SessionStore
+    Session -.->|"shortens the conversation with the Agent's"| Compactor
     Session -->|"runs"| Agent
-    Session -->|"reads spend from"| SpendLedger
-    Agent -->|"can call"| Model
+    Session -->|"reads model calls from"| CompletionRunner
+    Agent -->|"can call"| CompletionRunner
     Agent -->|"can call"| Tool
-    Compaction -.->|"can call"| Model
-    Model -->|"records spend in"| SpendLedger
-    Model -->|"sends requests to<br/>[HTTP(S) for most providers, through LiteLLM]"| Provider
+    Compactor -.->|"can call"| CompletionRunner
+    CompletionRunner -->|"sends requests to<br/>[HTTP(S) for most providers, through LiteLLM]"| Provider
 ```
 
 See [how to write plugins](plugins.md).
@@ -54,43 +52,42 @@ title: Dynamic diagram for one Turn in your application
 ---
 sequenceDiagram
     accTitle: Dynamic diagram for one Turn in your application
-    accDescr: How a Session compacts history if needed, runs the Agent and saves the Turn with its spend.
+    accDescr: How a Session compacts the conversation if needed, runs the Agent and saves the Turn with its spend.
     autonumber
 
     participant App as Your app code
     participant Session
-    participant Memory
-    participant Compaction
+    participant SessionStore
+    participant Compactor
     participant Agent
-    participant Model
+    participant CompletionRunner
     participant Tool
-    participant SpendLedger
     participant Provider as Model provider
 
     App->>Session: send a message
     Session->>Session: check the request
-    Session->>Memory: claim Session and read its Turns
-    Memory-->>Session: Turns
-    opt Compaction is configured and says it is needed
-        Session->>Compaction: shorten history
-        opt Compaction calls Model
-            Compaction->>Model: call
-            Model->>Provider: send a request
-            Provider-->>Model: reply
-            Model->>SpendLedger: record spend
-            Model-->>Compaction: reply
+    Session->>SessionStore: claim Session and read its conversation
+    SessionStore-->>Session: conversation
+    opt Agent has a Compactor and it says compaction is needed
+        Session->>Compactor: shorten conversation
+        opt Compactor calls Model
+            Compactor->>CompletionRunner: call
+            CompletionRunner->>Provider: send a request
+            Provider-->>CompletionRunner: response
+            CompletionRunner->>CompletionRunner: record call
+            CompletionRunner-->>Compactor: completion
         end
-        Compaction-->>Session: new list of Turns
-        Session->>Memory: replace all Turns
+        Compactor-->>Session: shorter conversation with a compaction
+        Session->>SessionStore: replace the conversation
     end
-    Session->>Agent: run with history, Model and Tools
+    Session->>Agent: run with messages, Model and Tools
     loop any number of times, as Agent decides
         opt Agent calls Model
-            Agent->>Model: call
-            Model->>Provider: send a request
-            Provider-->>Model: reply
-            Model->>SpendLedger: record spend
-            Model-->>Agent: reply
+            Agent->>CompletionRunner: call
+            CompletionRunner->>Provider: send a request
+            Provider-->>CompletionRunner: response
+            CompletionRunner->>CompletionRunner: record call
+            CompletionRunner-->>Agent: completion
         end
         opt Agent calls a Tool
             Agent->>Tool: call
@@ -98,9 +95,9 @@ sequenceDiagram
         end
     end
     Agent-->>Session: new messages
-    Session->>SpendLedger: read spend
-    SpendLedger-->>Session: spend
-    Session->>Memory: save Turn with its spend, then release Session
+    Session->>CompletionRunner: read model calls
+    CompletionRunner-->>Session: model calls
+    Session->>SessionStore: save Turn with its spend, then release Session
     Session-->>App: completed Turn
 ```
 
@@ -111,13 +108,12 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 | Part | Role |
 |---|---|
 | `__init__.py` | Public API |
-| `config.py`, `bootstrap.py` | Configuration and startup |
-| `manager.py`, `session.py` | Sessions and Turn rules |
-| `agents/`, `tools/`, `memory/`, `compaction/` | Plugin families: contract in `base.py`, built-ins beside it |
-| `plugin.py`, `loader.py` | Class selection and code loading |
-| `model.py` | Model calls |
-| `messages.py`, `turn.py` | History |
-| `ledger.py`, `spend.py`, `usage.py`, `cost.py` | Spend |
+| `harness.py` | Creating, getting and deleting Sessions |
+| `session/` | The Session and its request rules; running, saving and compacting a Turn |
+| `agents/`, `tools/`, `session_stores/`, `compactors/` | Plugin families: contract in `base.py`, built-ins beside it |
+| `plugin.py` | The Plugin base: settings checked when it is created |
+| `model/` | The Model, the CompletionRunner that calls a Model and records each call, the translation to and from LiteLLM, and the record of calls it keeps, with their tokens and cost (`Spend`) |
+| `message.py`, `turn.py`, `conversation.py` | Conversation |
 | `exceptions.py`, `logs.py` | Errors and logging |
 | `strict.py` | Base for the library's Pydantic models |
 
