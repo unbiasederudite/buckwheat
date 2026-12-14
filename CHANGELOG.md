@@ -6,42 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 
-- Setup in code. The library no longer has a configuration file. See [Setting up in code](docs/usage.md#setting-up-in-code).
-- Deleting a conversation, with `Harness.delete_session()`.
-- Each turn records the agent that ran it and its model calls.
-- `CompletionRunner`, `CompletionRequest` and `Completion`, for the model calls of plugins, and `Conversation` and `ModelCall`, which are now public.
-- Model settings for one turn, with `model_params` of `run_turn`.
-- The log event `turn_save_finished`, for storing a turn.
+- Setup in code: create the objects and pass them to a `Harness`. See [Setting up in code](docs/usage.md#setting-up-in-code).
+- `Harness.delete_session()` (it logs `session_deleted`) and `model_params` in `run_turn`.
+- A Turn records its `agent_name` and `model_calls`. A Message has an `id`.
+- The public classes `CompletionRunner`, `CompletionRequest`, `Completion`, `Conversation` and `ModelCall`.
+- The log event `turn_save_finished`.
 
 ### Changed
 
-- **Breaking:** `PythonTool.function` and `LangGraphAgent.entrypoint` take a function only, not a `module:name` text. Import the function and pass it.
-- **Breaking:** a Compactor implements `compact`, not `_compact`: the public `compact` was only a wrapper that called it. Rename the method in your Compactors.
-- **Breaking:** many names changed, such as `SessionManager` to `Harness`, the `Compaction` plugin to `Compactor` (`Compaction` is now the record of replaced Turns), `CompactionFailedError` to `CompactorFailedError`, `litellm_model_id` to `litellm_id`, `Memory` to `SessionStore`, `send_turn` to `run_turn`, `history()` to `get_messages()` and `Part` to `MessagePart`. See the [API reference](https://unbiasederudite.github.io/buckwheat/).
-- **Breaking:** a conversation no longer belongs to one agent: you pass the agent to each turn, and `Harness` takes only a session store: `Harness(session_store)`, not `Harness(agents, session_store)`.
-- **Breaking:** custom agent, session store and compactor plugins must be updated. See [Plugins](docs/plugins.md).
-- **Breaking:** a plugin checks its settings when it is created: a wrong setting raises Pydantic's `ValidationError`.
-- An Agent that raises an error that is not the package's own is now reported as `AgentFailedError`, so a plugin doesn't need to wrap its errors.
-- A failed or cancelled Turn that cannot be stored now raises its own error, not the store's, which is in the log.
-- A `ToolFailedError` raised by the function of a `PythonTool` now reaches the model as it is.
-- **Breaking:** the message of an error of a run no longer holds its cause's type or text: `TurnFailedError` says `Cannot run turn`, and the model sees `Cannot run tool` when a `PythonTool`'s function crashes. The reason is in `__cause__` and in the log.
-- **Breaking:** an Agent or Compactor now receives a `completion_runner` and a `model`, and makes its model calls with `await completion_runner.arun(CompletionRequest(model, instructions, messages, tools))`. It records each call and returns a `Completion` with the reply as `message` and the recorded `call`. `spend_ledger` is no longer passed and `SpendLedger` is removed, and `Model` no longer makes calls.
-- **Breaking:** a Compactor's `should_compact` no longer receives `context_size`: read `conversation.context_size`.
-- **Breaking:** usage and cost are now one total, `spend`, read with `get_spend()`, and output tokens no longer include reasoning tokens.
-- **Breaking:** the compaction summary is no longer part of the conversation's messages.
-- **Breaking:** failed and cancelled turns are stored only if a model replied, and without the error message.
-- **Breaking:** conversations stored by an earlier version must be converted.
-- **Breaking:** some log events, fields and logger names changed, such as the fields `requested_model_id` and `answered_model_id` of `model_call_finished`, which are now `requested_litellm_id` and `responded_model_id`.
+- **Breaking:** you give the agent to each turn: `Harness(session_store)` and `session.run_turn(agent, prompt)`.
+- **Breaking:** an Agent holds objects, not names. It has a `name`, and `model` (a `Model`), `tools` and `compactor` replace `model_name` and `tool_names`. A Tool has a `name`. A Compactor has an optional `model`.
+- **Breaking:** custom plugins must be updated. See [Plugins](docs/plugins.md).
+  - An Agent or Compactor gets a `completion_runner` and a `model`: `CompletionRunner.run` and `arun` replace `Model.complete` and `acomplete`. A Compactor implements `compact`.
+  - A SessionStore keeps a `Conversation`, not Turns and context sizes.
+- **Breaking:** `PythonTool(function=...)` (was `path`) and `LangGraphAgent.entrypoint` take a function, not a `module:name` text.
+- **Breaking:** renamed: `SessionManager` to `Harness`, `Memory` to `SessionStore`, `InMemoryMemory` to `InMemorySessionStore`, the `Compaction` plugin to `Compactor` (`Compaction` is now the record of replaced Turns), `SummarizeCompaction` to `SummarizeCompactor`, `CompactionFailedError` to `CompactorFailedError`, `Part` to `MessagePart`, `litellm_model_id` to `litellm_id`, `send_turn` to `run_turn`, `history()` to `get_messages()`, `list_sessions()` to `get_sessions()`, `session_id` and `turn_id` to `id`. The modules `buckwheat.compaction` and `buckwheat.memory` are now `buckwheat.compactors` and `buckwheat.session_stores`.
+- **Breaking:** usage and cost are one `Spend` (`input_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd`), read with `get_spend()`. `Usage` and `Cost` are removed. Output tokens no longer include reasoning tokens. A Turn's `spend` is one `Spend`, not a dict by model: see `model_calls`.
+- **Breaking:** a Turn no longer has `requested_model_id`, `offered_tool_names` or `error_message`.
+- **Breaking:** a plugin checks its settings when it is created. A wrong setting raises `ValueError` or Pydantic's `ValidationError`.
+- **Breaking:** an error message no longer holds its cause's type or text. `TurnFailedError` says `Cannot run turn`, and the model sees `Cannot run tool` when a `PythonTool` function crashes. The reason is in `__cause__` and in the log.
+- **Breaking:** a failed or cancelled turn is stored only if a model replied. The compaction summary is no longer in the messages. Conversations stored by an earlier version must be converted.
+- **Breaking:** log fields changed: `requested_model_id` is now `requested_litellm_id` and `answered_model_id` is now `responded_model_id`. The events with tokens also have `reasoning_tokens`.
+- An Agent error that is not the package's own is reported as `AgentFailedError`.
 
 ### Removed
 
-- **Breaking:** the `startup` log event: a `Harness` logs nothing when it is created.
-- **Breaking:** `JsonFormatter` and `TextFormatter`: how a log is written is the application's choice. The fields of an event are attributes of each log record; use any formatter that writes them, such as python-json-logger.
-- **Breaking:** the configuration: `load_config`, `build_harness`, `Config`, `PluginRegistry`, the `type` names of plugins and the JSON format. Create the objects in code and pass them to a `Harness` ([why](docs/adr/0007-no-configuration-in-the-library.md)). The quick start now builds its Agent in `examples/quick_start/main.py`.
-- **Breaking:** `ConfigError` and `NotAllowedError`. A wrong setting raises a `ValueError`: a plugin that fails its check. A Compactor whose Model has no context window fails the Turn with `TurnFailedError`, with the `ValueError` as its cause. Wrong arguments in code, such as a blank message, raise `ValueError`.
-- **Breaking:** the limit on message length, `max_user_message_chars`.
+- **Breaking:** the configuration: `load_config`, `build_session_manager`, `Config`, plugin `type` names, the JSON format, `ConfigError` and `NotAllowedError` ([why](docs/adr/0007-no-configuration-in-the-library.md)).
+- **Breaking:** the `startup` log event, `JsonFormatter` and `TextFormatter`. Use any formatter that writes the fields of a log record, such as python-json-logger.
+- **Breaking:** `max_user_message_chars` and `SpendLedger`.
 
 ## [0.1.1] - 2026-12-03
 
@@ -67,6 +63,7 @@ The first version of Buckwheat, a multi-framework agent harness library. It curr
 - Logging through Python's `logging` module, in JSON or text format.
 - Built-in in-memory storage. Conversations are lost when the program stops.
 
-[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.1...dev
+[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.2.0...dev
+[0.2.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/unbiasederudite/buckwheat/releases/tag/v0.1.0
