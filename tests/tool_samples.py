@@ -10,6 +10,8 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, Field
 
+from buckwheat.exceptions import ToolFailedError
+
 
 def add(a: int, b: int) -> int:
     """Add two numbers.
@@ -52,6 +54,12 @@ def fails() -> None:
     """Always fail."""
     msg = "boom"
     raise RuntimeError(msg)
+
+
+def fails_on_purpose() -> None:
+    """Fail with a message meant for the model."""
+    msg = "document 42 not found"
+    raise ToolFailedError(msg)
 
 
 def leaks_secret() -> None:

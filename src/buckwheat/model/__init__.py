@@ -1,4 +1,4 @@
-"""The Model and the calls made to it."""
+"""The Model, its Spend and the classes that call it."""
 
 from buckwheat.model.completion import Completion
 from buckwheat.model.completion_request import CompletionRequest

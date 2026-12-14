@@ -1,4 +1,4 @@
-"""The `in_memory` SessionStore plugin."""
+"""The SessionStore that keeps Sessions in memory."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,7 +13,6 @@ from buckwheat.session_stores.base import SessionStore
 from buckwheat.turn import Turn
 
 
-@SessionStore.registry.register("in_memory")
 class InMemorySessionStore(SessionStore):
     """A SessionStore that loses all Sessions when the process ends."""
 

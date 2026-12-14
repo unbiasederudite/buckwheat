@@ -1,1 +1,1 @@
-"""Agent plugins; the module name is the Agent type."""
+"""The Agent base class and the built-in Agents."""

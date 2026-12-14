@@ -1,4 +1,4 @@
-"""The Conversation of a Session."""
+"""The Conversation of a Session and the Compaction inside it."""
 
 from pydantic import Field
 
@@ -12,10 +12,10 @@ class Compaction(StrictModel):
     """The compacted past of a Session: what stands in for the Turns a Compactor replaced."""
 
     summary: Message | None = None
-    """The Message the model gets in their place; None if there is none."""
+    """The Message that stands in for the replaced Turns; None if nothing stands in for them."""
 
     spend: Spend = Field(default_factory=Spend)
-    """What the replaced Turns had spent, not what compacting them cost."""
+    """The Spend of the replaced Turns, not of compacting them."""
 
 
 class Conversation(StrictModel):

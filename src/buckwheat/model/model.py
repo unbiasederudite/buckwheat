@@ -1,4 +1,4 @@
-"""The Model."""
+"""The Model, a language model."""
 
 from collections.abc import Mapping
 from typing import Any, Self
@@ -15,7 +15,7 @@ class Model(StrictModel):
     """The id of the model as LiteLLM names it, with the provider, such as `openai/gpt-4o-mini`."""
 
     litellm_params: dict[str, Any] = Field(default_factory=dict, repr=False)
-    """Extra arguments for every LiteLLM call, such as timeouts or prices."""
+    """Extra arguments for every LiteLLM call, such as timeouts or prices; none if not set."""
 
     context_window: int | None = Field(default=None, gt=0, strict=True)
     """The most input tokens the Model accepts; LiteLLM's figure if not set."""

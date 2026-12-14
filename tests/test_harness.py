@@ -1,23 +1,19 @@
-"""Tests of the Harness."""
+"""A Harness creates, fetches and deletes Sessions in its SessionStore; a Session runs any Agent."""
 
 import asyncio
 
 import pytest
 
 from buckwheat.exceptions import (
-    ConfigError,
     SessionBusyError,
     SessionNotFoundError,
 )
 from buckwheat.harness import Harness
 from buckwheat.session_stores.in_memory import InMemorySessionStore
-from buckwheat.tools.python import PythonTool
 from fakes import (
     HELPER,
     SMALL,
     BlockingAgent,
-    BrokenSetupCompactor,
-    BrokenSetupStore,
     ShoutAgent,
     make_harness,
 )
@@ -25,7 +21,7 @@ from fakes import (
 
 async def test_a_created_session_is_stored_and_runs_turns() -> None:
     store = InMemorySessionStore()
-    harness = make_harness(HELPER, store=store)
+    harness = make_harness(store=store)
 
     session = await harness.create_session()
 
@@ -36,7 +32,7 @@ async def test_a_created_session_is_stored_and_runs_turns() -> None:
 
 async def test_a_deleted_session_is_gone_from_the_store() -> None:
     store = InMemorySessionStore()
-    harness = make_harness(HELPER, store=store)
+    harness = make_harness(store=store)
     session = await harness.create_session()
     other = await harness.create_session()
 
@@ -64,42 +60,10 @@ async def test_a_session_with_a_turn_running_cannot_be_deleted() -> None:
     assert await store.get_sessions() == [session.id]
 
 
-def test_two_agents_with_the_same_name_are_refused() -> None:
-    other = ShoutAgent(name="helper", instructions="x", model=SMALL)
-
-    with pytest.raises(ConfigError, match="Agent 'helper' is listed twice"):
-        Harness([HELPER, other], InMemorySessionStore())
-
-
-def test_a_plugin_that_fails_its_setup_check_stops_the_harness_at_creation() -> None:
-    with pytest.raises(
-        ConfigError, match=r"Cannot set up session_store \(Caused by ConfigError: no disk"
-    ):
-        Harness([HELPER], BrokenSetupStore())
-
-
-def test_a_bad_tool_is_found_even_if_another_agent_has_a_good_tool_of_the_same_name() -> None:
-    good = PythonTool(function="tool_samples:add", name="calc")
-    bad = PythonTool(function="tool_samples:no_hint", name="calc")
-    first = ShoutAgent(name="first", instructions="x", model=SMALL, tools=[good])
-    second = ShoutAgent(name="second", instructions="x", model=SMALL, tools=[bad])
-
-    with pytest.raises(ConfigError, match=r"Cannot set up agents\.second\.tools\.calc "):
-        Harness([first, second], InMemorySessionStore())
-
-
-def test_the_compaction_of_an_agent_is_checked_at_creation() -> None:
-    agent = ShoutAgent(
-        name="helper", instructions="x", model=SMALL, compactor=BrokenSetupCompactor()
-    )
-
-    with pytest.raises(ConfigError, match=r"Cannot set up agents\.helper\.compactor "):
-        Harness([agent], InMemorySessionStore())
-
-
 async def test_each_agent_runs_the_turn_it_is_given() -> None:
     loud_agent = ShoutAgent(name="loud", instructions="Be brief.", model=SMALL)
-    harness = Harness([HELPER, loud_agent], InMemorySessionStore())
+    store = InMemorySessionStore()
+    harness = Harness(store)
     session = await harness.create_session()
 
     plain_turn = await session.run_turn(HELPER, "hi")
@@ -107,25 +71,13 @@ async def test_each_agent_runs_the_turn_it_is_given() -> None:
 
     assert plain_turn.response_messages[0].text == "echo: hi"
     assert loud_turn.response_messages[0].text == "HI"
-    assert [
-        turn.agent_name for turn in (await session._stored_session.get_conversation()).turns
-    ] == [
+    assert [turn.agent_name for turn in (await store.get_conversation(session.id)).turns] == [
         "helper",
         "loud",
     ]
 
 
-async def test_sessions_keep_separate_histories() -> None:
-    harness = make_harness()
-    first = await harness.create_session()
-    second = await harness.create_session()
-
-    await first.run_turn(HELPER, "only in first")
-
-    assert await second.get_messages() == []
-
-
-async def test_a_fetched_session_has_the_history_of_the_session_it_was_created_as() -> None:
+async def test_a_fetched_session_has_the_conversation_of_the_session_it_was_created_as() -> None:
     harness = make_harness()
     created = await harness.create_session()
     await created.run_turn(HELPER, "hi")
@@ -139,13 +91,15 @@ async def test_a_fetched_session_has_the_history_of_the_session_it_was_created_a
 
 
 async def test_getting_a_session_that_does_not_exist_raises() -> None:
-    with pytest.raises(SessionNotFoundError, match="missing"):
-        await make_harness(HELPER).get_session("missing")
+    with pytest.raises(SessionNotFoundError, match=r"^Session 'missing' not found$") as raised:
+        await make_harness().get_session("missing")
+
+    assert raised.value.__cause__ is None
 
 
 async def test_two_handles_to_the_same_session_cannot_run_turns_at_once() -> None:
     blocker = BlockingAgent(name="helper", instructions="Be brief.", model=SMALL)
-    harness = make_harness(blocker)
+    harness = make_harness()
     first = await harness.create_session()
     second = await harness.get_session(first.id)
 

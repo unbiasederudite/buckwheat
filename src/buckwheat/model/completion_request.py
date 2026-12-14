@@ -1,4 +1,4 @@
-"""The CompletionRequest."""
+"""The CompletionRequest, what a Model is asked in one call."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,4 +22,4 @@ class CompletionRequest:
     """The Messages to reply to, oldest first."""
 
     tools: Mapping[str, Tool] = field(default_factory=dict)
-    """The Tools that may be called, by name."""
+    """The Tools that may be called, by name; none if omitted."""

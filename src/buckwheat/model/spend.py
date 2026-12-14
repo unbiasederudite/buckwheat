@@ -1,4 +1,4 @@
-"""The tokens and cost of model calls."""
+"""The Spend, the tokens and cost of model calls."""
 
 from typing import Self
 
@@ -11,16 +11,16 @@ class Spend(StrictModel):
     """The tokens and cost of model calls."""
 
     input_tokens: int = Field(default=0, ge=0, strict=True)
-    """The number of input tokens."""
+    """The number of input tokens; 0 if omitted."""
 
     output_tokens: int = Field(default=0, ge=0, strict=True)
-    """The number of output tokens, without the reasoning tokens."""
+    """The number of output tokens, without the reasoning tokens; 0 if omitted."""
 
     reasoning_tokens: int = Field(default=0, ge=0, strict=True)
-    """The number of tokens the model used to reason before its output."""
+    """The number of tokens the model used to reason before its output; 0 if omitted."""
 
     cost_usd: float | None = Field(default=0.0, ge=0, strict=True, allow_inf_nan=False)
-    """The price in US dollars; None if unknown."""
+    """The price in US dollars; None if unknown, 0.0 if omitted."""
 
     def __add__(self, other: Self) -> Self:
         """Add two Spends.

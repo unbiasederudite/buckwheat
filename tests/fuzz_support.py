@@ -3,12 +3,11 @@
 import json
 import random
 import re
-from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
-from fakes import SUMMARY_INSTRUCTIONS
 from scripted_provider import Reply, ScriptedProvider, error_reply, text_reply, tool_reply
 
 
@@ -74,13 +73,12 @@ class SmartProvider:
     rng: random.Random
     summary_failure_rate: float = 0.0
     summary_text: str = "SUMMARY " + "s" * 40
-    summary_delay: float = 0.0
+    hold_summaries: bool = False  # Until `scripted.release()`.
     billed: list[tuple[int, int]] = field(default_factory=list)
     overflows: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     summary_requests: int = 0
     counter: int = 0
-    stats: Counter[str] = field(default_factory=Counter)
     scripted: ScriptedProvider = field(init=False)
 
     def __post_init__(self) -> None:
@@ -113,7 +111,7 @@ class SmartProvider:
             self.summary_requests += 1
             if self.rng.random() < self.summary_failure_rate:
                 return error_reply(500, "the summarizer is down")
-            return self._text(prompt, self.summary_text, delay=self.summary_delay)
+            return self._text(prompt, self.summary_text, hold=self.hold_summaries)
         last_user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         if "<fail>" in last_user:
             return error_reply(500, "scripted failure")
@@ -132,22 +130,21 @@ class SmartProvider:
                 self.counter += 1
                 arguments = json.dumps({"text": "ab", "times": int(chain[2])})
                 completion = count_tokens(arguments) + 4
-                self._bill(prompt, completion)
+                self.billed.append((prompt, completion))
                 call = (f"call_{self.counter}", "repeat", arguments)
                 return tool_reply(call, prompt_tokens=prompt, completion_tokens=completion)
         return self._text(prompt, "answer " + "a" * (len(last_user) % 30))
 
-    def _text(self, prompt: int, text: str, finish: str = "stop", delay: float = 0.0) -> Reply:
+    def _text(self, prompt: int, text: str, finish: str = "stop", hold: bool = False) -> Reply:
         completion = count_tokens(text) + 1
-        self._bill(prompt, completion)
+        self.billed.append((prompt, completion))
         return text_reply(
-            text, finish=finish, delay=delay, prompt_tokens=prompt, completion_tokens=completion
+            text,
+            finish=finish,
+            hold=hold,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
         )
 
-    def _bill(self, prompt: int, completion: int) -> None:
-        self.billed.append((prompt, completion))
 
-
-def provider_for(small: int, large: int, **fields: Any) -> SmartProvider:
-    windows = {"gpt-4o-mini": small, "gpt-4o": large}
-    return SmartProvider(windows, SUMMARY_INSTRUCTIONS, random.Random(0), **fields)  # noqa: S311
+SmartProviders = Callable[..., SmartProvider]  # The `smart_provider` fixture.

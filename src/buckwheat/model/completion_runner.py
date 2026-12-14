@@ -1,4 +1,4 @@
-"""The CompletionRunner."""
+"""The CompletionRunner, which calls a Model."""
 
 import asyncio
 import copy
@@ -8,7 +8,7 @@ from typing import Any, Self
 from uuid import uuid4
 
 from buckwheat.exceptions import ModelFailedError
-from buckwheat.logs import current_turn_fields, milliseconds_since
+from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.message import Message
 from buckwheat.model.completion import Completion
 from buckwheat.model.completion_request import CompletionRequest
@@ -79,7 +79,7 @@ class CompletionRunner:
             logger.warning(
                 "model_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "requested_litellm_id": request.model.litellm_id,
                     "duration_ms": milliseconds_since(started),
@@ -99,7 +99,7 @@ class CompletionRunner:
             logger.warning(
                 "model_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "requested_litellm_id": request.model.litellm_id,
                     **response_fields,
@@ -111,7 +111,7 @@ class CompletionRunner:
         logger.debug(
             "model_call_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
                 "requested_litellm_id": request.model.litellm_id,
                 **response_fields,
@@ -148,7 +148,7 @@ class CompletionRunner:
                 logging.DEBUG if cancelled else logging.WARNING,
                 "model_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "cancelled" if cancelled else "failed",
                     "requested_litellm_id": request.model.litellm_id,
                     "duration_ms": milliseconds_since(started),
@@ -168,7 +168,7 @@ class CompletionRunner:
             logger.warning(
                 "model_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "requested_litellm_id": request.model.litellm_id,
                     **response_fields,
@@ -180,7 +180,7 @@ class CompletionRunner:
         logger.debug(
             "model_call_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
                 "requested_litellm_id": request.model.litellm_id,
                 **response_fields,

@@ -1,4 +1,4 @@
-"""Framework-neutral Messages and their parts."""
+"""The framework-neutral Messages and their parts."""
 
 from typing import Annotated, Any, Literal, Self
 from uuid import uuid4
@@ -25,33 +25,33 @@ class ToolCallPart(StrictModel):
     """The type of the part."""
 
     tool_call_id: str
-    """The id of the call."""
+    """The id of the tool call."""
 
     tool_name: str
     """The name of the Tool."""
 
     arguments: dict[str, Any]
-    """The arguments of the call, by name."""
+    """The arguments of the tool call, by name."""
 
 
 class ToolResultPart(StrictModel):
-    """The result of a tool call."""
+    """The result of a Tool call."""
 
     type: Literal["tool_result"] = "tool_result"
     """The type of the part."""
 
     tool_call_id: str
-    """The id of the call."""
+    """The id of the tool call."""
 
     text: str
     """The result, or the error message."""
 
     is_error: bool = Field(default=False, strict=True)
-    """Whether the call failed."""
+    """Whether the tool call failed."""
 
 
 MessagePart = Annotated[TextPart | ToolCallPart | ToolResultPart, Field(discriminator="type")]
-"""The types of part a Message holds."""
+"""A part of a Message: text, a tool call or a tool result."""
 
 
 class Message(StrictModel):
@@ -61,7 +61,7 @@ class Message(StrictModel):
     """The id of the Message."""
 
     role: Literal["user", "assistant", "tool"]
-    """The author of the Message."""
+    """The role of the Message's author."""
 
     parts: list[MessagePart]
     """The parts that make up the Message."""

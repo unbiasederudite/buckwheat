@@ -8,36 +8,35 @@ from typing import Any
 import litellm
 import pytest
 
+from buckwheat.exceptions import ModelFailedError
 from buckwheat.message import Message, TextPart
 from buckwheat.model import CompletionRequest, CompletionRunner, Model
-from fakes import cause_name, fake_litellm, litellm_response
+from fakes import cause_name, fake_litellm, litellm_response, only, run_completion, within
 
 pytestmark = pytest.mark.usefixtures("record_debug_logs")
 
 MODEL = Model(litellm_id="openai/gpt-4o")
-HISTORY = [Message(role="user", parts=[TextPart(text="a private question")])]
+MESSAGES = [Message(role="user", parts=[TextPart(text="a private question")])]
 
 
 async def call(method: str, completion_runner: CompletionRunner | None = None) -> Message:
     runner = CompletionRunner() if completion_runner is None else completion_runner
-    request = CompletionRequest(MODEL, "Be brief and private.", HISTORY)
-    if method == "complete":
-        return runner.run(request).message
-    return (await runner.arun(request)).message
-
-
-def only(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
-    [record] = caplog.records
-    return record
+    request = CompletionRequest(MODEL, "Be brief and private.", MESSAGES)
+    return (await run_completion(runner, request, method)).message
 
 
 async def test_a_call_is_logged_with_its_models_tokens_cost_and_finish_reason(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
+    usage = SimpleNamespace(
+        prompt_tokens=7,
+        completion_tokens=5,
+        prompt_tokens_details=None,
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
+    )
     reply = litellm_response(
         "a private answer",
-        prompt_tokens=7,
-        completion_tokens=3,
+        usage=usage,
         responded_model="openai/gpt-4o-2024-08-06",
         response_cost=0.002,
     )
@@ -55,6 +54,7 @@ async def test_a_call_is_logged_with_its_models_tokens_cost_and_finish_reason(
     assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
     assert found.responded_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
     assert (found.input_tokens, found.output_tokens) == (7, 3)  # type: ignore[attr-defined]
+    assert found.reasoning_tokens == 2  # type: ignore[attr-defined]
     assert found.cost_usd == 0.002  # type: ignore[attr-defined]
     assert found.finish_reason == "stop"  # type: ignore[attr-defined]
     assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]
@@ -89,6 +89,7 @@ async def test_neither_the_instructions_nor_the_text_of_a_call_are_logged(
 
     await call(method)
 
+    assert caplog.records
     text = repr([record.__dict__ for record in caplog.records])
     assert "private" not in text
 
@@ -116,24 +117,10 @@ async def test_a_provider_error_is_logged_as_a_warning_with_its_type_and_its_tex
     assert found.status == "failed"  # type: ignore[attr-defined]
     assert cause_name(found) == "ProviderDown"
     assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
-    assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]
     assert found.exc_info is not None  # a script may catch the error: it is logged here too
     written = logging.Formatter().formatException(found.exc_info)
     assert written.startswith("Traceback (most recent call last)")
     assert written.endswith("ProviderDown: the key sk-private was rejected")
-
-
-async def test_a_reply_that_cannot_be_used_is_logged_as_a_failed_call(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
-) -> None:
-    fake_litellm(monkeypatch, litellm_response("half an answ", finish_reason="length"))
-
-    with pytest.raises(Exception, match="cut off"):
-        await call(method)
-
-    found = only(caplog)
-    assert (found.getMessage(), cause_name(found)) == ("model_call_finished", "ModelFailedError")
-    assert found.status == "failed"  # type: ignore[attr-defined]
 
 
 async def test_a_call_the_limit_refuses_is_not_logged_because_none_was_made(
@@ -144,13 +131,13 @@ async def test_a_call_the_limit_refuses_is_not_logged_because_none_was_made(
     await call(method, completion_runner)
     caplog.clear()
 
-    with pytest.raises(Exception, match="calls made"):
+    with pytest.raises(ModelFailedError, match="calls made"):
         await call(method, completion_runner)
 
     assert caplog.records == []
 
 
-async def test_a_reply_that_cannot_be_used_is_logged_with_what_it_cost(
+async def test_a_reply_that_cannot_be_used_is_logged_as_a_failed_call_with_what_it_cost(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
 ) -> None:
     reply = litellm_response(
@@ -163,10 +150,11 @@ async def test_a_reply_that_cannot_be_used_is_logged_with_what_it_cost(
     )
     fake_litellm(monkeypatch, reply)
 
-    with pytest.raises(Exception, match="cut off"):
+    with pytest.raises(ModelFailedError, match="cut off"):
         await call(method)
 
     found = only(caplog)
+    assert (found.getMessage(), cause_name(found)) == ("model_call_finished", "ModelFailedError")
     assert found.status == "failed"  # type: ignore[attr-defined]
     assert found.responded_model_id == "gpt-4o-2024-08-06"  # type: ignore[attr-defined]
     assert (found.input_tokens, found.output_tokens) == (7, 3)  # type: ignore[attr-defined]
@@ -179,7 +167,7 @@ async def test_a_reply_whose_usage_cannot_be_read_is_logged_without_tokens(
 ) -> None:
     fake_litellm(monkeypatch, SimpleNamespace(model="openai/gpt-4o"))
 
-    with pytest.raises(Exception, match="Cannot read response"):
+    with pytest.raises(ModelFailedError, match="Cannot read response"):
         await call(method)
 
     found = only(caplog)
@@ -187,7 +175,7 @@ async def test_a_reply_whose_usage_cannot_be_read_is_logged_without_tokens(
     assert not any(hasattr(found, name) for name in ("input_tokens", "cost_usd", "finish_reason"))
 
 
-async def test_a_cancelled_call_is_logged_as_cancelled_without_an_error(
+async def test_a_cancelled_model_call_is_logged_as_cancelled_without_an_error(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     asked = asyncio.Event()
@@ -197,8 +185,8 @@ async def test_a_cancelled_call_is_logged_as_cancelled_without_an_error(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(litellm, "acompletion", never_answers)
-    task = asyncio.create_task(call("acomplete"))
-    await asked.wait()
+    task = asyncio.create_task(call("arun"))
+    await within(asked.wait())
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

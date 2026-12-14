@@ -1,12 +1,12 @@
-"""The CompactionRunner."""
+"""The CompactionRunner, what shortens a Session's stored Conversation."""
 
 import asyncio
 import logging
 import time
 
 from buckwheat.conversation import Conversation
-from buckwheat.exceptions import CompactorFailedError, describe_error
-from buckwheat.logs import current_turn_fields, milliseconds_since
+from buckwheat.exceptions import CompactorFailedError
+from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.session.compaction_request import CompactionRequest
 from buckwheat.session.stored_session import StoredSession
 
@@ -20,7 +20,7 @@ class CompactionRunner:
         """Create a CompactionRunner.
 
         Args:
-            stored_session: The Session as the store holds it.
+            stored_session: The StoredSession of the Session.
         """
         self._stored_session = stored_session
 
@@ -34,28 +34,23 @@ class CompactionRunner:
             The Conversation now stored.
 
         Raises:
+            SessionNotFoundError: If the Session no longer exists in the SessionStore.
             CompactorFailedError: If the Compactor fails; the stored Conversation stays as it was.
             asyncio.CancelledError: If cancelled; the stored Conversation stays as it was.
+            Exception: Other errors of the SessionStore pass through unchanged.
         """
         started = time.monotonic()
         conversation = request.conversation
         try:
-            if not request.compactor.should_compact(
-                conversation,
-                context_window=request.turn_model.get_context_window(),
-            ):
+            shortened = await self._shorten(request)
+            if shortened is None:
                 return conversation
-            shortened = await request.compactor.compact(
-                conversation,
-                completion_runner=request.completion_runner,
-                model=request.effective_model,
-            )
             await self._stored_session.set_conversation(shortened)
         except asyncio.CancelledError:
             logger.info(
                 "compaction_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "cancelled",
                     "duration_ms": milliseconds_since(started),
                 },
@@ -65,18 +60,17 @@ class CompactionRunner:
             logger.warning(
                 "compaction_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "duration_ms": milliseconds_since(started),
                 },
                 exc_info=error,
             )
-            msg = f"Cannot compact conversation (Caused by {describe_error(error)})"
-            raise CompactorFailedError(msg) from error
+            raise
         logger.info(
             "compaction_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
                 "turns_before": len(conversation.turns),
                 "turns_after": len(shortened.turns),
@@ -84,3 +78,19 @@ class CompactionRunner:
             },
         )
         return shortened
+
+    async def _shorten(self, request: CompactionRequest) -> Conversation | None:
+        try:
+            if not request.compactor.should_compact(
+                request.conversation,
+                context_window=request.turn_model.get_context_window(),
+            ):
+                return None
+            return await request.compactor.compact(
+                request.conversation,
+                completion_runner=request.completion_runner,
+                model=request.effective_model.with_params(request.compactor.model_params),
+            )
+        except Exception as error:
+            msg = "Cannot compact conversation"
+            raise CompactorFailedError(msg) from error

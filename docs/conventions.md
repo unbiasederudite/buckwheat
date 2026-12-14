@@ -5,16 +5,15 @@ Rules for changing the code. For the main parts and how they work together, see 
 ## Names
 
 - Give an object a plain name: `agent`, `model`, `session_store`. A dict of objects gets a plain name too, not `x_by_key`: `models`, `tools`.
-- An object holds the objects it uses, not their names: `agent.model`, `agent.tools`. Names stay in the configuration file and in stored data, where a string that refers to an object ends in `_name` and a list of them in `_names`: `agent_name`, `offered_tool_names`. Any other identifier ends in `_id`: `session_id`, `tool_call_id`.
-- The configuration key that selects a plugin is `type`; a variable that holds it is `type_name`.
+- An object holds the objects it uses, not their names: `agent.model`, `agent.tools`. Names stay in stored data and in logs, where a string that refers to an object ends in `_name` and a list of them in `_names`: `agent_name`, `offered_tool_names`. Any other identifier ends in `_id`: `session_id`, `tool_call_id`.
 - A message object is named after its role: `user_message`, `response_messages`. An error's text is `error_message`, and an exception object is `error`.
 - A value with a unit names it: `input_tokens`, `max_result_chars`, `usd`. `timeout` is in seconds, and `context_window` and `context_size` are in tokens.
 - A limit on a count starts with `max_`: `max_model_calls`, `max_result_chars`.
 - A value whose role matters says it: `requested_litellm_id` was asked for, `offered_tool_names` were made available, and `responded_model_id` is the model that responded. A `litellm_id` has the provider (`openai/gpt-4o`); a `model_id` does not (`gpt-4o`). In a record of calls, where nothing else is requested, plain `model_id` is enough.
 - A boolean field starts with `is_`: `is_error`.
 - Only fields passed to LiteLLM start with `litellm_`. Model arguments set by an Agent or a Compactor are `model_params`.
-- The async version of a method has an `a` in front: `complete` and `acomplete`.
-- A built-in plugin class is its `type` followed by its base class: `LangGraphAgent` for `langgraph`, `PythonTool` for `python`.
+- When a method has a sync and an async version, the async one has an `a` in front: `run` and `arun` of the `CompletionRunner`.
+- A built-in plugin class is named for what it is, followed by its base class: `LangGraphAgent`, `PythonTool`, `SummarizeCompactor`, `InMemorySessionStore`.
 - An exception ends in `Error`, and one for a failed action is `<Thing>FailedError`: `ToolFailedError`.
 - In text, capitalize the names of the library's objects: a Session, a Turn, the Model.
 
@@ -26,11 +25,10 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Number and boolean fields are strict, and decimal numbers reject infinity and NaN (`allow_inf_nan=False`). `tests/test_model_fields.py` checks this.
 - Mark every method that overrides another with `@override`.
 - When a base class's public method does shared work, such as applying limits, it calls a private abstract method that plugins implement: `Agent.run` calls `_run`, and `Tool.call` calls `_call`. Otherwise plugins implement the public method itself.
-- A built-in plugin follows the [plugin rules](plugins.md). Its module is named after its `type`, and it registers itself under that name, such as `tools/python.py` for `"python"`.
+- A built-in plugin follows the [plugin rules](plugins.md). Its module is named after what it is, such as `tools/python.py` for `PythonTool`.
 - An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin, such as `agents/langgraph.py` for LangGraph and LangChain. LiteLLM is imported only by `model/`, which alone knows its formats.
 - `import buckwheat` loads neither LiteLLM nor any agent framework.
 - No module outside a plugin family's folder imports a built-in plugin.
-- A plugin family is a direct subclass of `Plugin` that names the package of its built-in plugins, as in `class Tool(Plugin, package_name="buckwheat.tools")`, and declares its `registry`.
 - The library reads no environment variables and changes no other library's settings.
 - The public API is `buckwheat.__all__`. Adding a name is a promise to keep it.
 
@@ -46,7 +44,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Write a property's docstring as a noun phrase for its value, with no `Returns`.
 - Give every public method of a public class its own docstring.
 - Give private helpers no docstring; use a `#` comment for a reason. A private abstract method that plugin authors implement, such as `_run`, has one, ending with `@public`, so that the API reference shows it.
-- `scripts/build_api_docs.py` shows the real field types and defaults in the API reference. After upgrading pdoc or Pydantic, run `tests/test_api_docs.py`.
+- `scripts/build_api_docs.py` shows the real field types and defaults in the API reference. After upgrading pdoc or Pydantic, run `make docs`.
 
 ## Errors
 
@@ -54,21 +52,20 @@ Rules for changing the code. For the main parts and how they work together, see 
   - `Cannot <verb> <thing>`, with at most one reason after a colon
   - `<Thing> '<name>' <problem>`
   - `Unknown <thing> '<name>'`, or `<Thing> '<id>' not found` for a stored record
-  - `Missing 'key'` or `Invalid 'key': <reason>` for the configuration
+  - `Missing 'key'` or `Invalid 'key': <reason>` for a setting
 - Write a new message in a `msg` variable, then `raise SomeError(msg)`.
-- Show the package's own names and enforced numbers (`..., the limit is N`). Never show the caller's data, such as message text or arguments.
+- Show the package's own names and enforced numbers (`..., the limit is N`). A message about a limit gives the number with its unit and names the setting that holds it, such as `timed out after 30.0 seconds ('timeout')`. A message about a wrong result says what came back, by type name, such as `it returned dict, not a list of Messages`. Never show the caller's data, such as message text or arguments.
 - Put no secrets in error messages: they can reach the model, the caller and the logs.
-- Don't copy another error's text. End with `(Caused by <cause>)` from `describe_error`, and raise `from error`. `describe_error` shows the text of the package's errors, except `ConfigError`, and only the type of others.
-- Use `describe_error(..., show_message=True)` only for the cause of a `ConfigError`.
-- Two cases show Pydantic's message instead, with input values hidden: wrong tool arguments and an invalid configuration file.
-- Anything that fails while loading code that the configuration names is a `ConfigError`.
+- Always raise a wrapping error `from error`, and write only its message: never copy the cause's text or write `Caused by`. An error of a run shows no cause, so a secret in a foreign message can't reach the model, the caller or a log's message; the cause is in `__cause__` and the log's traceback.
+- A wrong setting or a wrong call raises plain `ValueError`: a blank prompt, a Tool listed twice in a Turn, a function that can't be a Tool. Pydantic turns one raised while an object is created into a `ValidationError`, which is a `ValueError` too. A Tool a run is given that its Agent cannot use fails the Turn, as `AgentFailedError`.
+- Wrong tool arguments show Pydantic's message, with input values hidden.
 - Hide parameter dicts from `repr` with `repr=False`.
 
 ## Logging
 
 - Use the standard `logging` module only, with no handler other than the package's `NullHandler`.
 - Log inline, never through a helper function.
-- A finished action is logged as `<action>_finished`, with a `status` as described in [Logging](usage.md#logging). Events during a Turn add `**current_turn_fields()`.
+- A finished action is logged as `<action>_finished`, with a `status` as described in [Logging](usage.md#logging). Events during a Turn add `**get_log_fields()`.
 - Fields hold names and numbers, never chat text, instructions or tool data. A new event needs a test for this.
 - A failure is logged with `exc_info`, which includes the full traceback. Don't mask it: [logs are private](usage.md#safety).
 - Field names must not clash with `LogRecord` attributes.
@@ -77,8 +74,8 @@ Rules for changing the code. For the main parts and how they work together, see 
 
 - A request's own `model` and `messages` always win over model parameters of the same name.
 - Record a call's spend before reading the response's message, so that a bad response still counts.
-- `Model` joins consecutive user messages, and consecutive assistant messages, in a request, because some providers reject them. The SessionStore keeps them separate.
-- The `summarize` Compactor wraps the old conversation in tags and then asks for a summary; without this, a model may continue the conversation instead.
+- The request built in `model/litellm_request.py` joins consecutive user messages, and consecutive assistant messages, because some providers reject them; tool results stay apart. The SessionStore keeps them separate.
+- `SummarizeCompactor` wraps the old conversation in tags and then asks for a summary; without this, a model may continue the conversation instead.
 - `ModelChat`, the chat model of a LangGraph Agent, ignores LangChain's global cache, so that every call reaches the Model and is counted.
 
 ## Tests
@@ -96,8 +93,8 @@ Rules for changing the code. For the main parts and how they work together, see 
 ## Documentation
 
 - Keep the docs minimal: write only what readers can't easily guess and would get wrong. Say it once and link to it.
-- `configuration.md` is the settings reference, `usage.md` explains how to use the library, `plugins.md` how to write plugins, and `architecture.md` is a short map.
+- `usage.md` explains how to use the library and its settings, `plugins.md` how to write plugins, and `architecture.md` is a short map.
 - `make docs` builds the API reference from the docstrings; `docs.yml` publishes it when `main` is pushed.
 - `publish.yml` uploads a release to PyPI when its tag, such as `v0.1.1`, is pushed. Set the version in `pyproject.toml` and `CHANGELOG.md` first.
 - Add a decision record in `docs/adr/` only for a surprising, hard-to-reverse trade-off. Once a record is committed, don't rewrite it: write a new one that replaces it.
-- A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API, the configuration format and the log events; mark breaking changes with `**Breaking:**`.
+- A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API and the log events; mark breaking changes with `**Breaking:**`.

@@ -1,20 +1,12 @@
 """Tests of the package's errors and the words that may describe one."""
 
 import ast
-import asyncio
 import pathlib
 
-import pytest
-
 from buckwheat import exceptions
-from buckwheat.exceptions import (
-    AgentError,
-    AgentFailedError,
-    ConfigError,
-    SessionBusyError,
-    ToolFailedError,
-    describe_error,
-)
+from buckwheat.exceptions import AgentError, SessionBusyError, SessionNotFoundError
+
+SOURCES = pathlib.Path(exceptions.__file__).parent
 
 
 def test_every_exception_of_ours_is_an_agent_error() -> None:
@@ -26,130 +18,49 @@ def test_every_exception_of_ours_is_an_agent_error() -> None:
         and value.__module__ == exceptions.__name__
     ]
 
-    assert len(ours) >= 9
+    assert len(ours) >= 8
     assert all(issubclass(error, AgentError) for error in ours)
 
 
-def test_an_error_of_ours_is_described_with_its_text() -> None:
-    assert describe_error(ToolFailedError("Cannot run 'x': timed out")) == (
-        "ToolFailedError: Cannot run 'x': timed out"
-    )
-    assert describe_error(SessionBusyError("Session 's1' is busy")) == (
-        "SessionBusyError: Session 's1' is busy"
-    )
+def test_a_busy_session_is_not_taken_for_a_missing_one() -> None:
+    assert not issubclass(SessionBusyError, SessionNotFoundError)
+    assert not issubclass(SessionNotFoundError, SessionBusyError)
 
 
-def test_a_foreign_error_is_described_only_by_its_class_name_unless_asked_to_show_it() -> None:
-    assert describe_error(RuntimeError("password=hunter2")) == "RuntimeError"
-    assert describe_error(KeyError("sk-private")) == "KeyError"
-    assert describe_error(RuntimeError("password=hunter2"), show_message=True) == (
-        "RuntimeError: password=hunter2"
-    )
-
-
-def test_a_config_error_is_hidden_unless_asked_since_it_may_quote_foreign_text() -> None:
-    error = ConfigError("Cannot load 'x:y' (Caused by RuntimeError: key sk-private)")
-
-    assert describe_error(error) == "ConfigError"
-    assert describe_error(error, show_message=True) == f"ConfigError: {error}"
-
-
-def test_a_note_added_to_an_error_is_never_described_because_anyone_can_add_one() -> None:
-    error = AgentFailedError("Cannot run graph")
-    error.add_note("key sk-private, added by some library")
-
-    assert describe_error(error) == "AgentFailedError: Cannot run graph"
-    assert describe_error(error, show_message=True) == "AgentFailedError: Cannot run graph"
-
-
-@pytest.mark.parametrize("show_message", [False, True])
-def test_an_error_without_text_is_its_class_name_and_a_cancellation_too(
-    show_message: bool,
-) -> None:
-    assert describe_error(ToolFailedError(), show_message=show_message) == "ToolFailedError"
-    assert describe_error(asyncio.CancelledError(), show_message=show_message) == "CancelledError"
-
-
-def test_no_module_but_exceptions_writes_the_type_of_an_error_into_a_text_by_hand() -> None:
-    """The one rule for the words about a foreign error lives in `describe_error`."""
-    users = {
-        path.name
-        for path in pathlib.Path("src").rglob("*.py")
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute)
-        and node.attr == "__name__"
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == "type"
-        and isinstance(node.value.args[0], ast.Name)
-        and node.value.args[0].id == "error"
+def _our_error_names() -> set[str]:
+    return {
+        name
+        for name, value in vars(exceptions).items()
+        if isinstance(value, type) and issubclass(value, AgentError)
     }
 
-    assert users == {"exceptions.py"}
+
+def test_no_error_writes_its_cause_into_a_text() -> None:
+    """A site writes the class, the message and `from`; the cause stays in `__cause__`."""
+    users = [path.name for path in SOURCES.rglob("*.py") if "Caused by" in path.read_text()]
+
+    assert users == []
 
 
-def _raised_with(function: ast.AST, assignment: ast.Assign) -> str:
-    """The class of the first `SomethingError(msg)` that follows an assignment of `msg`."""
-    calls = [
-        (node.lineno, node.func.id)
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id.endswith("Error")
-        and [ast.unparse(argument) for argument in node.args] == ["msg"]
-        and node.lineno > assignment.lineno
-    ]
-    return min(calls)[1]
+def test_an_error_raised_from_a_cause_is_one_of_ours() -> None:
+    """A plain error raised `from` a cause hides it: only ours, or a `ValueError`, may."""
+    ours = _our_error_names() | {"ToolException", "ValueError"}  # LangChain's, made from our text
+    raised = []
+    for path in SOURCES.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Raise) and node.cause is not None and node.exc is not None:
+                assert isinstance(node.exc, ast.Call), (path.name, node.lineno)
+                assert isinstance(node.exc.func, ast.Name), (path.name, node.lineno)
+                raised.append(node.exc.func.id)
 
-
-def test_only_a_config_error_shows_the_text_of_its_cause() -> None:
-    """The one rule: `show_message=True` is only for the cause in a `ConfigError`.
-
-    It holds whenever the code runs, because without it only the class of a `ConfigError` is
-    shown. A cause is written `... (Caused by X)`, at the end of the message.
-    """
-    causes = []
-    shown = 0
-    for path in pathlib.Path("src").rglob("*.py"):
-        tree = ast.parse(path.read_text())
-        shown += sum(
-            isinstance(node, ast.Call)
-            and getattr(node.func, "id", "") == "describe_error"
-            and any(keyword.arg == "show_message" for keyword in node.keywords)
-            for node in ast.walk(tree)
-        )
-        for function in ast.walk(tree):
-            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for node in ast.walk(function):
-                if not (isinstance(node, ast.Assign) and "Caused by" in ast.unparse(node)):
-                    continue
-                where = f"{path.name}:{node.lineno}"
-                assert ast.unparse(node.targets[0]) == "msg", where
-                assert isinstance(node.value, ast.JoinedStr), where
-                *_, before, value, after = node.value.values
-                assert isinstance(before, ast.Constant), where
-                assert str(before.value).endswith("(Caused by "), where
-                assert isinstance(after, ast.Constant), where
-                assert after.value == ")", where
-                assert isinstance(value, ast.FormattedValue), where
-                raised = _raised_with(function, node)
-                show_message = raised == "ConfigError"
-                flag = ", show_message=True" if show_message else ""
-                expected = f"describe_error(error{flag})"
-                assert ast.unparse(value.value) == expected, (where, raised)
-                causes.append(show_message)
-
-    assert causes.count(True) >= 8  # the scan really found them
-    assert causes.count(False) >= 4
-    # `show_message` appears nowhere else: not in a log call or any other text
-    assert shown == causes.count(True)
+    assert set(raised) <= ours
+    assert len(raised) >= 15  # the scan really found them
 
 
 def _message_texts() -> list[tuple[str, int, str]]:
     """Every `msg = ...` in `src`, as text with `{}` where a value is filled in."""
     found = []
-    for path in pathlib.Path("src").rglob("*.py"):
+    for path in SOURCES.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Assign) and any(
                 isinstance(target, ast.Name) and target.id == "msg" for target in node.targets

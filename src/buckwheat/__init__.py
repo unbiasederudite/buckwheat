@@ -1,24 +1,19 @@
-"""A multi-framework agent harness library for Python."""
+"""The library's public API: the Harness, Sessions, Agents, Tools, Compactors and SessionStores."""
 
 from buckwheat.agents.base import Agent
-from buckwheat.bootstrap import build_harness
 from buckwheat.compactors.base import Compactor
-from buckwheat.config import Config, load_config
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import (
     AgentError,
     AgentFailedError,
     CompactorFailedError,
-    ConfigError,
     ModelFailedError,
-    NotAllowedError,
     SessionBusyError,
     SessionNotFoundError,
     ToolFailedError,
     TurnFailedError,
 )
 from buckwheat.harness import Harness
-from buckwheat.logs import JsonFormatter, TextFormatter
 from buckwheat.message import Message, MessagePart, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import (
     Completion,
@@ -29,7 +24,6 @@ from buckwheat.model import (
     Spend,
 )
 from buckwheat.plugin import Plugin
-from buckwheat.registry import PluginRegistry
 from buckwheat.session import Session
 from buckwheat.session_stores.base import SessionStore
 from buckwheat.tools.base import Tool
@@ -45,25 +39,19 @@ __all__ = [
     "Completion",
     "CompletionRequest",
     "CompletionRunner",
-    "Config",
-    "ConfigError",
     "Conversation",
     "Harness",
-    "JsonFormatter",
     "Message",
     "MessagePart",
     "Model",
     "ModelCall",
     "ModelFailedError",
-    "NotAllowedError",
     "Plugin",
-    "PluginRegistry",
     "Session",
     "SessionBusyError",
     "SessionNotFoundError",
     "SessionStore",
     "Spend",
-    "TextFormatter",
     "TextPart",
     "Tool",
     "ToolCallPart",
@@ -71,6 +59,4 @@ __all__ = [
     "ToolResultPart",
     "Turn",
     "TurnFailedError",
-    "build_harness",
-    "load_config",
 ]

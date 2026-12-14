@@ -1,4 +1,4 @@
-"""The TurnRunner."""
+"""The TurnRunner, what runs one Turn of a Session."""
 
 import asyncio
 import logging
@@ -6,8 +6,8 @@ import time
 from uuid import uuid4
 
 from buckwheat.conversation import Conversation
-from buckwheat.exceptions import TurnFailedError, describe_error
-from buckwheat.logs import bind_turn, current_turn_fields, milliseconds_since
+from buckwheat.exceptions import TurnFailedError
+from buckwheat.logs import bind_turn, get_log_fields, milliseconds_since
 from buckwheat.message import Message
 from buckwheat.model import CompletionRunner
 from buckwheat.session.compaction_request import CompactionRequest
@@ -27,7 +27,7 @@ class TurnRunner:
         """Create a TurnRunner.
 
         Args:
-            stored_session: The Session as the store holds it.
+            stored_session: The StoredSession of the Session.
         """
         self._stored_session = stored_session
         self._compaction_runner = CompactionRunner(stored_session)
@@ -44,8 +44,9 @@ class TurnRunner:
 
         Raises:
             SessionNotFoundError: If the Session no longer exists in the SessionStore.
-            TurnFailedError: If the Turn fails; it is stored first if it has a model call.
+            TurnFailedError: If the Turn fails; a failed save of it does not replace this error.
             asyncio.CancelledError: If cancelled; a Turn with a model call is stored first.
+            Exception: Other errors of the SessionStore pass through unchanged.
         """
         turn_id = uuid4().hex
         with bind_turn(turn_id, request.agent.name):
@@ -72,7 +73,7 @@ class TurnRunner:
                 logging.WARNING if status == "failed" else logging.INFO,
                 "turn_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": status,
                     "requested_litellm_id": request.effective_model.litellm_id,
                     "offered_tool_names": list(request.effective_tools),
@@ -82,15 +83,21 @@ class TurnRunner:
                     "reasoning_tokens": turn.spend.reasoning_tokens,
                     "cost_usd": turn.spend.cost_usd,
                 },
-                exc_info=error,
+                exc_info=None if status == "cancelled" else error,
             )
             if turn.model_calls or not turn.is_failed:
-                # A failed save ends the Turn with the save's error.
-                await self._turn_saver.save(turn)
+                try:
+                    await self._turn_saver.save(turn)
+                except Exception:
+                    # A Turn that went well and cannot be saved ends with the save's error. One
+                    # that failed or was cancelled ends with its own; the save's is in the log.
+                    if error is None:
+                        raise
         if isinstance(error, asyncio.CancelledError):
             raise error
         if error is not None:
-            raise TurnFailedError(describe_error(error)) from error
+            msg = "Cannot run turn"
+            raise TurnFailedError(msg) from error
         return turn
 
     async def _respond(
@@ -116,9 +123,8 @@ class TurnRunner:
         completion_runner: CompletionRunner,
     ) -> list[Message]:
         messages = [*conversation.context, request.user_message]
-        return await request.agent.run(
-            completion_runner, request.effective_model, messages, request.effective_tools
-        )
+        model = request.effective_model.with_params(request.effective_model_params)
+        return await request.agent.run(completion_runner, model, messages, request.effective_tools)
 
     async def _compact(
         self,

@@ -1,8 +1,9 @@
 """Random conversations against a provider that behaves like a real one, with the invariants.
 
-Each seed picks a configuration (windows, threshold, caps) and a random run of steps:
+Each seed picks a scenario (windows, threshold, caps) and a random run of steps:
 plain turns, tool loops, provider failures, cut-off and refused replies, long messages,
-model switches. After every step the invariants must hold. `FUZZ_SEEDS` sets how many seeds.
+model switches. After every step the invariants must hold. `FUZZ_SEEDS` sets how many seeds;
+they run in chunks, each of which must reach every path.
 """
 
 import asyncio
@@ -12,19 +13,21 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 
-from buckwheat.bootstrap import build_harness
 from buckwheat.exceptions import TurnFailedError
-from buckwheat.message import Message
 from buckwheat.model import Model
-from e2e_support import TOOL_LOOP, build_from_file, load_from_file, make_config, tool_agent
-from fakes import SUMMARY_INSTRUCTIONS, AgentSession, start_session
+from e2e_support import make_agent, make_compactor, make_model
+from error_support import chain_text
+from fakes import SUMMARY_INSTRUCTIONS, AgentSession, make_session, python_tool
 from fuzz_support import SmartProvider
 
+pytestmark = pytest.mark.usefixtures("fake_api_key")
+
 SEEDS = int(os.environ.get("FUZZ_SEEDS", "12"))
+CHUNKS = 4  # Seeds are spread over this many tests, so that parallel workers share them.
+MIN_SEEDS_FOR_EVERY_PATH = 12  # With fewer seeds, or uneven chunks, one may miss a rare path.
 STEPS = 14
 MARKER_FAILURES = {
     "<fail>": "InternalServerError",
@@ -34,7 +37,7 @@ MARKER_FAILURES = {
 
 
 @dataclass
-class Setup:
+class Scenario:
     window_small: int
     window_large: int
     threshold: float
@@ -47,10 +50,10 @@ class Setup:
     switch_models: bool
 
 
-def safe_setup(rng: random.Random) -> Setup:
+def safe_scenario(rng: random.Random) -> Scenario:
     """Limits and margins that together keep a Turn inside the window, with one model window."""
     window = rng.choice([1500, 1800])
-    return Setup(
+    return Scenario(
         window,
         window,
         rng.choice([0.5, 0.6]),
@@ -64,9 +67,9 @@ def safe_setup(rng: random.Random) -> Setup:
     )
 
 
-def risky_setup(rng: random.Random) -> Setup:
+def risky_scenario(rng: random.Random) -> Scenario:
     """Loose limits, a high threshold and two different windows: overflow can happen."""
-    return Setup(
+    return Scenario(
         rng.choice([500, 700]),
         rng.choice([1000, 1400]),
         rng.choice([0.8, 0.9]),
@@ -80,70 +83,58 @@ def risky_setup(rng: random.Random) -> Setup:
     )
 
 
-def make_step(rng: random.Random, setup: Setup, step: int) -> tuple[str, str]:
-    """One step: the user's text, and the marker that decides how the provider behaves."""
+def make_step(rng: random.Random, scenario: Scenario, step: int) -> str:
+    """One step: the user's text, with the marker that decides how the provider behaves."""
     kind = rng.choices(
         ["plain", "chain", "fail", "cut", "filter", "long"], weights=[40, 30, 6, 6, 4, 8]
     )[0]
     filler = (
         "x" * rng.randint(0, 60) + f"#{step}"
-    )  # Unique, so that it can be found in the history.
+    )  # Unique, so that it can be found in the messages.
     if kind == "chain":
-        return f"{filler} <chain:{rng.randint(1, setup.max_rounds)}:{rng.randint(1, 100)}>", kind
+        return f"{filler} <chain:{rng.randint(1, scenario.max_rounds)}:{rng.randint(1, 100)}>"
     if kind in ("fail", "cut", "filter"):
-        return f"{filler} <{kind}>", kind
+        return f"{filler} <{kind}>"
     if kind == "long":
-        return "L" * rng.randint(150, setup.max_long_chars) + f"#{step}", kind
-    return filler, kind
+        return "L" * rng.randint(150, scenario.max_long_chars) + f"#{step}"
+    return filler
 
 
-async def run_seed(
-    tmp_path: Path, seed: int, make_setup: Callable[[random.Random], Setup]
-) -> Counter[str]:
+async def run_seed(seed: int, make_scenario: Callable[[random.Random], Scenario]) -> Counter[str]:
     """Run one random conversation and count the paths it went through."""
     rng = random.Random(seed)  # noqa: S311
-    setup = make_setup(rng)
-    run = f"{make_setup.__name__} seed {seed}"
+    scenario = make_scenario(rng)
+    stats: Counter[str] = Counter()
+    run = f"{make_scenario.__name__} seed {seed}"
     provider = SmartProvider(
-        {"gpt-4o-mini": setup.window_small, "gpt-4o": setup.window_large},
+        {"gpt-4o-mini": scenario.window_small, "gpt-4o": scenario.window_large},
         SUMMARY_INSTRUCTIONS,
         rng,
-        setup.summary_failure_rate,
+        scenario.summary_failure_rate,
     )
     try:
-        agent = {**tool_agent(["repeat"], TOOL_LOOP), "max_model_calls": setup.max_model_calls}
-        agent = {key: value for key, value in agent.items() if value is not None}
-        compactor = {
-            "type": "summarize",
-            "model": "small",
-            "instructions": SUMMARY_INSTRUCTIONS,
-            "threshold": setup.threshold,
-            "keep_recent_turns": setup.keep_recent_turns,
-        }
-        tool_fields = (
-            {}
-            if setup.max_result_chars is None
-            else {"repeat": {"max_result_chars": setup.max_result_chars}}
+        small = make_model(provider.scripted, scenario.window_small)
+        large = make_model(provider.scripted, scenario.window_large, "openai/gpt-4o")
+        agent = make_agent(
+            small,
+            [python_tool("repeat", max_result_chars=scenario.max_result_chars)],
+            max_model_calls=scenario.max_model_calls,
+            compactor=make_compactor(
+                small,
+                threshold=scenario.threshold,
+                keep_recent_turns=scenario.keep_recent_turns,
+            ),
         )
-        config = make_config(
-            provider.scripted,
-            agents={"assistant": agent},
-            compactor=compactor,
-            tool_fields=tool_fields,
-        )
-        config["models"]["small"]["context_window"] = setup.window_small
-        config["models"]["large"]["context_window"] = setup.window_large
-        loaded = load_from_file(tmp_path, config)
-        session = await start_session(build_harness(loaded), loaded.agents["assistant"])
+        session = await make_session(agent)
         for step in range(STEPS):
-            text, kind = make_step(rng, setup, step)
-            model_name = rng.choice(["small", "large"]) if setup.switch_models else "small"
-            model = loaded.models[model_name]
-            await run_step(session, provider, setup, text, kind, model, f"{run} step {step}")
+            text = make_step(rng, scenario, step)
+            model = rng.choice([small, large]) if scenario.switch_models else small
+            where = f"{run} step {step}"
+            await run_step(session, provider, scenario, text, model, where, stats)
         assert provider.problems == [], f"{run}: {provider.problems[:3]}"
-        if make_setup is safe_setup:
+        if make_scenario is safe_scenario:
             assert provider.overflows == [], f"{run}: overflow {provider.overflows}"
-        return provider.stats
+        return stats
     finally:
         provider.close()
 
@@ -151,17 +142,16 @@ async def run_seed(
 async def run_step(
     session: AgentSession,
     provider: SmartProvider,
-    setup: Setup,
+    scenario: Scenario,
     text: str,
-    kind: str,
     model: Model,
     where: str,
+    stats: Counter[str],
 ) -> None:
-    stored = session._stored_session
-    history_before = await session.get_messages()
-    context_before = (await stored.get_conversation()).context_size
+    messages_before = await session.get_messages()
+    context_before = (await session.get_conversation()).context_size
     requests_before = len(provider.requests)
-    turns_before = (await stored.get_conversation()).turns
+    turns_before = (await session.get_conversation()).turns
     billed_before = len(provider.billed)
     summaries_before = provider.summary_requests
     turn = None
@@ -169,9 +159,8 @@ async def run_step(
     try:
         turn = await session.run_turn(text, model=model)
     except TurnFailedError as error:
-        failure = str(error)
+        failure = chain_text(error)
     sent = provider.requests[requests_before:]
-    stats = provider.stats
     stats["steps"] += 1
     stats["success" if turn is not None else "failure"] += 1
     stats["compactions"] += provider.summary_requests - summaries_before
@@ -182,7 +171,6 @@ async def run_step(
         for m in r["messages"]
         if m["role"] == "tool" and "[truncated" in m["content"]
     )
-    stats["overflows"] = len(provider.overflows)
     if failure:
         stats["failed: " + failure.split(":")[0]] += 1
         if "calls made" in failure:
@@ -194,49 +182,49 @@ async def run_step(
         if "withheld" in failure:
             stats["withheld"] += 1
 
-    # 2. the Agent's model calls in a Turn stay within its limit (the summary is not counted)
+    # the Agent's model calls in a Turn stay within its limit (the summary is not counted)
     agent_calls = [r for r in sent if r["messages"][0]["content"] != SUMMARY_INSTRUCTIONS]
-    if setup.max_model_calls is not None:
-        assert len(agent_calls) <= setup.max_model_calls, f"{where}: {len(agent_calls)} calls"
+    if scenario.max_model_calls is not None:
+        assert len(agent_calls) <= scenario.max_model_calls, f"{where}: {len(agent_calls)} calls"
 
-    # 3. tool results are cut to the cap, with a marker
-    if setup.max_result_chars is not None:
+    # tool results are cut to the cap, with a marker
+    if scenario.max_result_chars is not None:
         for request in sent:
             for message in request["messages"]:
                 if message["role"] == "tool":
-                    assert len(message["content"]) <= setup.max_result_chars + 80, where
+                    assert len(message["content"]) <= scenario.max_result_chars + 80, where
 
-    # 4. the Session's usage is exactly what the provider billed
-    usage = await session.get_spend()
+    # the Session's spend is exactly what the provider billed
+    spend = await session.get_spend()
     billed = provider.billed
-    assert usage.input_tokens == sum(p for p, _ in billed), f"{where}: input tokens"
-    assert usage.output_tokens == sum(c for _, c in billed), f"{where}: output tokens"
+    assert spend.input_tokens == sum(p for p, _ in billed), f"{where}: input tokens"
+    assert spend.output_tokens == sum(c for _, c in billed), f"{where}: output tokens"
 
-    history = await session.get_messages()
+    messages = await session.get_messages()
     compaction = provider.summary_requests > summaries_before
     if turn is not None:
-        # 5. a successful Turn is the end of the history, and its context size is the last call's
+        # a successful Turn is the end of the messages, and its context size is the last call's
         own = [turn.user_message, *turn.response_messages]
-        assert history[-len(own) :] == own, where
+        assert messages[-len(own) :] == own, where
         assert turn.response_messages[-1].text, where
         prompt, completion = billed[-1]
-        assert (await stored.get_conversation()).context_size == prompt + completion, where
+        assert (await session.get_conversation()).context_size == prompt + completion, where
         assert not any(marker in text for marker in MARKER_FAILURES), f"{where}: {text[-20:]}"
     else:
-        # 6. a failure says why, leaves the user's message out and the context size alone
+        # a failure says why, leaves the user's message out and the context size alone
         accepted = [
             *MARKER_FAILURES.values(),
             "ContextWindowExceededError",
             r"\d+ calls made, the limit is \d+",
-            "CompactorFailedError: Cannot compact conversation (Caused by ",
+            "CompactorFailedError: Cannot compact conversation",
         ]
         assert any(re.search(pattern, failure) for pattern in accepted), f"{where}: {failure}"
-        assert text not in [m.text for m in history if isinstance(m, Message)], where
+        assert text not in [m.text for m in messages], where
         if not compaction:
-            assert history == history_before, where
-            assert (await stored.get_conversation()).context_size == context_before, where
-    # 7. a Turn is stored if it succeeded or if a model replied in it
-    turns = (await stored.get_conversation()).turns
+            assert messages == messages_before, where
+            assert (await session.get_conversation()).context_size == context_before, where
+    # a Turn is stored if it succeeded or if a model replied in it
+    turns = (await session.get_conversation()).turns
     if turn is not None:
         assert turns[-1].id == turn.id, where
     elif len(provider.billed) > billed_before:
@@ -246,19 +234,16 @@ async def run_step(
         assert turns == turns_before, where
 
 
-@pytest.fixture(autouse=True)
-def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
-
-
-async def test_random_conversations_keep_every_invariant_and_reach_every_path(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("chunk", range(CHUNKS))
+async def test_random_conversations_keep_every_invariant_and_reach_every_path(chunk: int) -> None:
+    per_chunk = -(-SEEDS // CHUNKS)
     reached: Counter[str] = Counter()
-    for make_setup in (safe_setup, risky_setup):
-        for seed in range(SEEDS):
-            reached.update(await run_seed(tmp_path, seed, make_setup))
+    for make_scenario in (safe_scenario, risky_scenario):
+        for seed in range(chunk * per_chunk, min(SEEDS, (chunk + 1) * per_chunk)):
+            reached.update(await run_seed(seed, make_scenario))
 
+    if SEEDS % CHUNKS != 0 or SEEDS < MIN_SEEDS_FOR_EVERY_PATH:
+        return  # chunks of other sizes may be too small to reach a rare path
     for path in (
         "success",
         "failure",
@@ -270,40 +255,25 @@ async def test_random_conversations_keep_every_invariant_and_reach_every_path(
         "cut off",
         "withheld",
     ):
-        assert reached[path] > 0, f"the random runs never reached: {path}"
+        assert reached[path] > 0, f"chunk {chunk} of the random runs never reached: {path}"
 
 
-async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_adds_up(
-    tmp_path: Path,
-) -> None:
-    rng = random.Random(7)  # noqa: S311
-    setup = safe_setup(rng)
-    setup.window_small = setup.window_large = 600
-    setup.threshold = 0.5
+async def test_sessions_that_run_at_the_same_time_keep_their_own_spend_and_it_adds_up() -> None:
+    window = 600
     provider = SmartProvider(
-        {"gpt-4o-mini": setup.window_small, "gpt-4o": setup.window_large},
+        {"gpt-4o-mini": window, "gpt-4o": window},
         SUMMARY_INSTRUCTIONS,
-        rng,
+        random.Random(7),  # noqa: S311
     )
     try:
-        agent = {**tool_agent(["repeat"], TOOL_LOOP), "max_model_calls": 6}
-        compactor = {
-            "type": "summarize",
-            "model": "small",
-            "instructions": SUMMARY_INSTRUCTIONS,
-            "threshold": setup.threshold,
-            "keep_recent_turns": 1,
-        }
-        config = make_config(
-            provider.scripted,
-            agents={"assistant": agent},
-            compactor=compactor,
-            tool_fields={"repeat": {"max_result_chars": 120}},
+        model = make_model(provider.scripted, window)
+        agent = make_agent(
+            model,
+            [python_tool("repeat", max_result_chars=120)],
+            max_model_calls=6,
+            compactor=make_compactor(model, threshold=0.5),
         )
-        config["models"]["small"]["context_window"] = setup.window_small
-        config["models"]["large"]["context_window"] = setup.window_large
-        harness, loaded = build_from_file(tmp_path, config)
-        sessions = [await start_session(harness, loaded.agents["assistant"]) for _ in range(5)]
+        sessions = [await make_session(agent) for _ in range(5)]
 
         async def converse(session: AgentSession, number: int) -> None:
             for step in range(6):
@@ -312,10 +282,10 @@ async def test_sessions_that_run_at_the_same_time_keep_their_own_usage_and_it_ad
 
         await asyncio.gather(*(converse(s, n) for n, s in enumerate(sessions)))
 
-        usages = [await session.get_spend() for session in sessions]
-        assert sum(u.input_tokens for u in usages) == sum(p for p, _ in provider.billed)
-        assert sum(u.output_tokens for u in usages) == sum(c for _, c in provider.billed)
-        assert all(u.input_tokens > 0 for u in usages)
+        spends = [await session.get_spend() for session in sessions]
+        assert sum(one.input_tokens for one in spends) == sum(p for p, _ in provider.billed)
+        assert sum(one.output_tokens for one in spends) == sum(c for _, c in provider.billed)
+        assert all(one.input_tokens > 0 for one in spends)
         assert provider.problems == []
         assert provider.overflows == []
         assert provider.summary_requests > 0  # the conversations were long enough to compact

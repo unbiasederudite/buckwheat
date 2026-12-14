@@ -1,5 +1,6 @@
 """Contract every SessionStore backend must fulfil; add new backends to the fixture params."""
 
+import contextlib
 from collections.abc import Callable
 
 import pytest
@@ -11,7 +12,7 @@ from buckwheat.session_stores.in_memory import InMemorySessionStore
 from fakes import make_turn
 
 
-@pytest.fixture(params=[InMemorySessionStore], ids=["in_memory"])
+@pytest.fixture(params=[InMemorySessionStore], ids=["InMemorySessionStore"])
 def store(request: pytest.FixtureRequest) -> SessionStore:
     factory: Callable[[], SessionStore] = request.param
     return factory()
@@ -82,12 +83,6 @@ async def test_deleting_an_unknown_session_raises(store: SessionStore) -> None:
         await store.delete_session("missing")
 
 
-async def fail_inside_the_slot(store: SessionStore, session_id: str) -> None:
-    async with store.claim_session(session_id):
-        msg = "bug"
-        raise RuntimeError(msg)
-
-
 async def test_a_session_cannot_be_claimed_for_a_turn_twice_at_once(
     store: SessionStore,
 ) -> None:
@@ -125,8 +120,10 @@ async def test_a_claimed_session_is_released_when_the_turn_fails(
 ) -> None:
     session_id = await store.create_session()
 
-    with pytest.raises(RuntimeError, match="bug"):
-        await fail_inside_the_slot(store, session_id)
+    with contextlib.suppress(RuntimeError):
+        async with store.claim_session(session_id):
+            msg = "bug"
+            raise RuntimeError(msg)
     async with store.claim_session(session_id):
         pass
 
@@ -137,7 +134,7 @@ async def test_claiming_an_unknown_session_raises(store: SessionStore) -> None:
             pass
 
 
-async def test_replacing_the_turns_replaces_all_of_them_in_order(
+async def test_setting_the_conversation_replaces_all_its_turns_in_order(
     store: SessionStore,
 ) -> None:
     session_id = await store.create_session()
@@ -154,7 +151,7 @@ async def test_replacing_the_turns_replaces_all_of_them_in_order(
     ]
 
 
-async def test_replacing_the_turns_with_none_empties_the_session(
+async def test_setting_a_conversation_without_turns_empties_the_session(
     store: SessionStore,
 ) -> None:
     session_id = await store.create_session()
@@ -165,7 +162,7 @@ async def test_replacing_the_turns_with_none_empties_the_session(
     assert (await store.get_conversation(session_id)).turns == []
 
 
-async def test_turns_added_after_a_replacement_follow_it(store: SessionStore) -> None:
+async def test_turns_added_after_setting_the_conversation_follow_it(store: SessionStore) -> None:
     session_id = await store.create_session()
     await store.set_conversation(session_id, Conversation(turns=[make_turn("summary")]))
 
@@ -177,7 +174,7 @@ async def test_turns_added_after_a_replacement_follow_it(store: SessionStore) ->
     ]
 
 
-async def test_replacing_the_turns_of_one_session_leaves_the_others(
+async def test_setting_the_conversation_of_one_session_leaves_the_others(
     store: SessionStore,
 ) -> None:
     first_session_id = await store.create_session()
@@ -189,14 +186,40 @@ async def test_replacing_the_turns_of_one_session_leaves_the_others(
     assert (await store.get_conversation(second_session_id)).turns == [make_turn("keep")]
 
 
-async def test_replacing_the_turns_of_an_unknown_session_raises(
+async def test_setting_the_conversation_of_an_unknown_session_raises(
     store: SessionStore,
 ) -> None:
     with pytest.raises(SessionNotFoundError, match="missing"):
         await store.set_conversation("missing", Conversation(turns=[make_turn("new")]))
 
 
-async def test_the_compacted_turns_are_stored_and_stay_when_a_turn_is_added(
+async def test_a_new_session_has_no_compaction_and_setting_one_without_removes_the_one_it_had(
+    store: SessionStore,
+) -> None:
+    session_id = await store.create_session()
+    assert (await store.get_conversation(session_id)).compaction is None  # a new Session
+    compaction = Compaction(summary=make_turn("summary").user_message)
+    await store.set_conversation(session_id, Conversation(compaction=compaction))
+
+    await store.set_conversation(session_id, Conversation(turns=[make_turn("new")]))
+
+    assert (await store.get_conversation(session_id)).compaction is None
+
+
+async def test_a_session_deleted_while_it_is_claimed_can_still_leave_its_claim(
+    store: SessionStore,
+) -> None:
+    session_id = await store.create_session()
+
+    async with store.claim_session(session_id):
+        await store.delete_session(session_id)
+
+    with pytest.raises(SessionNotFoundError):
+        async with store.claim_session(session_id):
+            pass
+
+
+async def test_the_compaction_is_stored_and_stays_when_a_turn_is_added(
     store: SessionStore,
 ) -> None:
     session_id = await store.create_session()
@@ -210,11 +233,25 @@ async def test_the_compacted_turns_are_stored_and_stay_when_a_turn_is_added(
     )
 
 
-async def test_the_calls_of_a_turn_are_stored_with_it(store: SessionStore) -> None:
+async def test_changing_the_turns_of_a_returned_conversation_leaves_the_store_alone(
+    store: SessionStore,
+) -> None:
     session_id = await store.create_session()
-    turn = make_turn("one")
+    await store.add_turn(session_id, make_turn("one"))
+    conversation = await store.get_conversation(session_id)
 
-    await store.add_turn(session_id, turn)
+    conversation.turns.clear()
 
-    [stored] = (await store.get_conversation(session_id)).turns
-    assert stored.model_calls == turn.model_calls
+    assert (await store.get_conversation(session_id)).turns == [make_turn("one")]
+
+
+async def test_changing_the_turns_of_a_conversation_after_setting_it_leaves_the_store_alone(
+    store: SessionStore,
+) -> None:
+    session_id = await store.create_session()
+    conversation = Conversation(turns=[make_turn("one")])
+    await store.set_conversation(session_id, conversation)
+
+    conversation.turns.append(make_turn("two"))
+
+    assert (await store.get_conversation(session_id)).turns == [make_turn("one")]

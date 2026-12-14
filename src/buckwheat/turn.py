@@ -1,4 +1,4 @@
-"""The Turn."""
+"""The Turn, one user Message and the response to it."""
 
 from uuid import uuid4
 
@@ -11,7 +11,7 @@ from buckwheat.strict import StrictModel
 
 
 class Turn(StrictModel):
-    """One user message and the response to it."""
+    """One user Message and the response to it."""
 
     id: str = Field(default_factory=lambda: uuid4().hex)
     """The id of the Turn."""
@@ -23,7 +23,7 @@ class Turn(StrictModel):
     """The user's Message."""
 
     response_messages: list[Message] = Field(default_factory=list)
-    """What was said in response: model Messages and Tool results, in order; empty if it failed."""
+    """What was said: the assistant and tool-result Messages, in order; empty if it failed."""
 
     model_calls: list[ModelCall] = Field(default_factory=list)
     """What was paid for: the model calls of the Turn, in the order they were made."""
@@ -40,7 +40,7 @@ class Turn(StrictModel):
 
     @property
     def context_input_tokens(self) -> int | None:
-        """The input tokens of the context after the Turn; None if no model replied."""
+        """The input tokens read for the Turn, less its own replies; None if no model replied."""
         return self._context_tokens()[0]
 
     @property

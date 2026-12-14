@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
-from types import TracebackType
 from typing import Any, Self
 
 
@@ -18,51 +17,69 @@ class Reply:
     status: int = 200
     raw: bytes | None = None
     delay: float = 0.0
+    # Wait for `ScriptedProvider.release()` before sending: late on any machine.
+    hold: bool = False
 
 
-def _completion(message: dict[str, Any], finish_reason: str, **fields: Any) -> dict[str, Any]:
+OMITTED = object()  # for `model`: a reply that names no model
+
+
+def _completion(
+    message: dict[str, Any],
+    finish_reason: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    model: Any,
+) -> dict[str, Any]:
     body: dict[str, Any] = {
         "id": "chatcmpl-scripted",
         "object": "chat.completion",
         "created": 1,
-        "model": fields.get("model", "gpt-4o-mini-2024-07-18"),
+        "model": model,
         "choices": [{"index": 0, "finish_reason": finish_reason, "message": message}],
     }
-    if "usage" in fields:
-        body["usage"] = fields["usage"]
-    else:
-        prompt = fields.get("prompt_tokens", 7)
-        completion = fields.get("completion_tokens", 3)
-        body["usage"] = {
-            "prompt_tokens": prompt,
-            "completion_tokens": completion,
-            "total_tokens": prompt + completion,
-        }
+    body["usage"] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+    if model is OMITTED:
+        del body["model"]
     return body
 
 
 def text_reply(
-    text: str | None, *, delay: float = 0.0, finish: str = "stop", **fields: Any
+    text: str | None,
+    *,
+    delay: float = 0.0,
+    hold: bool = False,
+    finish: str = "stop",
+    prompt_tokens: int = 7,
+    completion_tokens: int = 3,
+    model: Any = "gpt-4o-mini-2024-07-18",
 ) -> Reply:
-    """Make a reply with text."""
+    """Make a reply with text; `model` is the model it names, or OMITTED to name none."""
     message = {"role": "assistant", "content": text}
-    return Reply(body=_completion(message, finish, **fields), delay=delay)
+    body = _completion(message, finish, prompt_tokens, completion_tokens, model)
+    return Reply(body=body, delay=delay, hold=hold)
 
 
 def tool_reply(
     *calls: tuple[str, str, str],
-    text: str | None = None,
     delay: float = 0.0,
+    hold: bool = False,
     finish: str = "tool_calls",
-    **fields: Any,
+    prompt_tokens: int = 7,
+    completion_tokens: int = 3,
 ) -> Reply:
     """Make a reply that asks for tools; each call is (id, name, arguments as JSON text)."""
     tool_calls = [
         {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
         for call_id, name, arguments in calls
     ]
-    message = {"role": "assistant", "content": text, "tool_calls": tool_calls}
-    return Reply(body=_completion(message, finish, **fields), delay=delay)
+    message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
+    body = _completion(message, finish, prompt_tokens, completion_tokens, "gpt-4o-mini-2024-07-18")
+    return Reply(body=body, delay=delay, hold=hold)
 
 
 def error_reply(status: int, message: str = "scripted failure") -> Reply:
@@ -81,8 +98,10 @@ class ScriptedProvider:
     responder: Callable[[dict[str, Any]], Reply] | None = None
     requests: list[dict[str, Any]] = field(default_factory=list)
     unscripted_requests: int = 0
+    wrong_path_requests: int = 0
     url: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _released: threading.Event = field(default_factory=threading.Event)
     _server: HTTPServer | None = None
 
     def start(self) -> Self:
@@ -93,15 +112,21 @@ class ScriptedProvider:
                 length = int(self.headers.get("content-length", 0))
                 request = json.loads(self.rfile.read(length) or b"{}")
                 with provider._lock:
-                    provider.requests.append(request)
-                    if provider.responder is not None:
-                        reply = provider.responder(request)
-                    elif provider.replies:
-                        reply = provider.replies.pop(0)
+                    if self.path != "/v1/chat/completions":
+                        provider.wrong_path_requests += 1
+                        reply = error_reply(404, f"unexpected path {self.path}")
                     else:
-                        provider.unscripted_requests += 1
-                        reply = error_reply(500, "the script has no more replies")
+                        provider.requests.append(request)
+                        if provider.responder is not None:
+                            reply = provider.responder(request)
+                        elif provider.replies:
+                            reply = provider.replies.pop(0)
+                        else:
+                            provider.unscripted_requests += 1
+                            reply = error_reply(500, "the script has no more replies")
                 time.sleep(reply.delay)
+                if reply.hold:
+                    provider._released.wait(timeout=30)
                 data = reply.raw if reply.raw is not None else json.dumps(reply.body).encode()
                 try:
                     self.send_response(reply.status)
@@ -122,19 +147,13 @@ class ScriptedProvider:
         ).start()
         return self
 
+    def release(self) -> None:
+        """Send the replies that are held, and every one that comes."""
+        self._released.set()
+
     def close(self) -> None:
         """Stop the server."""
+        self.release()
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()
-
-    def __enter__(self) -> Self:
-        return self.start()
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()

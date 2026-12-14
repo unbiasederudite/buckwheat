@@ -1,4 +1,4 @@
-"""The translation of a CompletionRequest into a LiteLLM request."""
+"""The function that builds a LiteLLM request from a CompletionRequest."""
 
 from typing import Any
 

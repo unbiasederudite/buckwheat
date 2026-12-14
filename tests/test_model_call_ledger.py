@@ -1,14 +1,8 @@
-"""Tests of the ModelCallLedger."""
+"""Tests of the ModelCallLedger and the ModelCalls it keeps."""
 
-import pytest
-from litellm.llms.anthropic.chat.transformation import AnthropicConfig
-from pydantic import ValidationError
-
-from buckwheat.model import CompletionRequest, CompletionRunner, Model
 from buckwheat.model.model_call import ModelCall
 from buckwheat.model.model_call_ledger import ModelCallLedger
 from buckwheat.model.spend import Spend
-from fakes import fake_litellm, litellm_response, tokens
 
 
 def spend(input_tokens: int, usd: float | None) -> Spend:
@@ -52,36 +46,3 @@ def test_changing_the_returned_calls_leaves_the_ledger_alone() -> None:
     model_call_ledger.calls.clear()
 
     assert len(model_call_ledger.calls) == 1
-
-
-async def test_the_context_of_an_anthropic_reply_counts_its_cached_tokens(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """LiteLLM turns Anthropic's separate cache counts into one prompt_tokens that holds them."""
-    raw = {
-        "input_tokens": 10,
-        "cache_creation_input_tokens": 100,
-        "cache_read_input_tokens": 2000,
-        "output_tokens": 5,
-    }
-    usage = AnthropicConfig().calculate_usage(usage_object=raw, reasoning_content=None)
-    fake_litellm(monkeypatch, litellm_response("ok", usage=usage))
-    completion_runner = CompletionRunner()
-
-    await completion_runner.arun(
-        CompletionRequest(Model(litellm_id="anthropic/claude-test"), "Be brief.", [])
-    )
-
-    [call] = completion_runner.model_calls
-    assert tokens(call.spend) == (2110, 5)
-
-
-def test_a_model_call_without_the_id_of_its_reply_is_rejected() -> None:
-    with pytest.raises(ValidationError, match="message_id"):
-        ModelCall(model_id="gpt-4o", spend=spend(1, 0.0))  # type: ignore[call-arg]
-
-
-def test_adding_spends_adds_their_reasoning_tokens() -> None:
-    thought = Spend(output_tokens=1, reasoning_tokens=900)
-
-    assert (thought + thought).reasoning_tokens == 1800

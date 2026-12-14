@@ -1,4 +1,4 @@
-"""The ModelCallLedger."""
+"""The ModelCallLedger, the record of model calls."""
 
 from buckwheat.model.model_call import ModelCall
 from buckwheat.model.spend import Spend

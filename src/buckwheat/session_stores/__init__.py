@@ -1,1 +1,1 @@
-"""SessionStore plugins; the module name is the SessionStore type."""
+"""The SessionStore base class and the built-in SessionStores."""

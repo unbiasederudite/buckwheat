@@ -1,20 +1,21 @@
 """The rules every field of the package's Pydantic models follows."""
 
+from collections.abc import Callable
 from importlib import import_module
 from pkgutil import walk_packages
 from types import NoneType
-from typing import get_args
+from typing import Any, get_args, get_origin
 
 import pytest
-from pydantic import AllowInfNan, Strict, ValidationError
+from pydantic import AllowInfNan, Strict
 from pydantic.fields import FieldInfo
 
 import buckwheat
-from buckwheat.message import Message, TextPart
+from buckwheat.model import Model
+from buckwheat.model.spend import Spend
 from buckwheat.strict import StrictModel
-from buckwheat.turn import Turn
 
-MODELS = sorted(
+MODELS: list[type[StrictModel]] = sorted(
     {
         value
         for found in walk_packages(buckwheat.__path__, f"{buckwheat.__name__}.")
@@ -27,54 +28,67 @@ MODELS = sorted(
 )
 # The fields each model declares itself: an inherited one is checked on its owner.
 FIELDS = [
-    pytest.param(field, id=f"{model.__name__}.{name}")
+    (model, name)
     for model in MODELS
-    for name, field in model.model_fields.items()
+    for name in model.model_fields
     if name in model.__annotations__
 ]
+assert FIELDS
 
 
 def types_of(field: FieldInfo) -> set[object]:
     return set(get_args(field.annotation)) or {field.annotation}
 
 
-@pytest.mark.parametrize("field", FIELDS)
-def test_a_number_or_boolean_field_accepts_no_other_type(field: FieldInfo) -> None:
-    if types_of(field) & {int, float, bool}:
-        assert Strict(strict=True) in field.metadata
+def fields_where(condition: Callable[[FieldInfo], bool]) -> list[Any]:
+    found = [
+        pytest.param(model, name, id=f"{model.__name__}.{name}")
+        for model, name in FIELDS
+        if condition(model.model_fields[name])
+    ]
+    assert found  # the rule must have fields to check
+    return found
 
 
-@pytest.mark.parametrize("field", FIELDS)
-def test_a_decimal_number_field_is_declared_to_reject_infinity_and_nan(field: FieldInfo) -> None:
-    if float in types_of(field):
-        assert AllowInfNan(allow_inf_nan=False) in field.metadata
+@pytest.mark.parametrize(
+    ("model", "name"), fields_where(lambda field: bool(types_of(field) & {int, float, bool}))
+)
+def test_a_number_or_boolean_field_accepts_no_other_type(
+    model: type[StrictModel], name: str
+) -> None:
+    assert Strict(strict=True) in model.model_fields[name].metadata
 
 
-@pytest.mark.parametrize("field", FIELDS)
-def test_a_field_that_can_be_none_may_be_left_out(field: FieldInfo) -> None:
-    if NoneType in types_of(field):
-        assert not field.is_required()
+@pytest.mark.parametrize(("model", "name"), fields_where(lambda field: float in types_of(field)))
+def test_a_decimal_number_field_is_declared_to_reject_infinity_and_nan(
+    model: type[StrictModel], name: str
+) -> None:
+    assert AllowInfNan(allow_inf_nan=False) in model.model_fields[name].metadata
 
 
-def test_a_turn_needs_only_its_agent_and_user_message() -> None:
-    user_message = Message(role="user", parts=[TextPart(text="Hi")])
-
-    turn = Turn(agent_name="helper", user_message=user_message)
-
-    assert turn.id
-    assert turn.id != Turn(agent_name="helper", user_message=user_message).id
-    assert Turn(id="t1", agent_name="helper", user_message=user_message).id == "t1"
-    assert turn.response_messages == []
-    assert turn.model_calls == []
+@pytest.mark.parametrize(("model", "name"), fields_where(lambda field: NoneType in types_of(field)))
+def test_a_field_that_can_be_none_may_be_left_out_and_then_is_none(
+    model: type[StrictModel], name: str
+) -> None:
+    field = model.model_fields[name]
+    assert not field.is_required()
+    assert field.default == (0.0 if (model, name) == (Spend, "cost_usd") else None)
 
 
-def test_a_turn_without_an_agent_name_is_rejected() -> None:
-    fields = {
-        "id": "t1",
-        "agent_name": "helper",
-        "user_message": Message(role="user", parts=[TextPart(text="Hi")]),
-    }
-    del fields["agent_name"]
+@pytest.mark.parametrize(
+    ("model", "name"),
+    fields_where(
+        lambda field: get_origin(field.annotation) in (list, dict) and not field.is_required()
+    ),
+)
+def test_a_list_or_dict_field_that_may_be_left_out_is_empty_then(
+    model: type[StrictModel], name: str
+) -> None:
+    assert model.model_fields[name].get_default(call_default_factory=True) in ([], {})
 
-    with pytest.raises(ValidationError, match="agent_name"):
-        Turn.model_validate(fields)
+
+def test_the_params_of_a_model_are_not_part_of_its_repr() -> None:
+    model = Model(litellm_id="openai/x", litellm_params={"api_key": "sk-REPR-SECRET"})
+
+    assert "sk-REPR-SECRET" not in repr(model)
+    assert "openai/x" in repr(model)

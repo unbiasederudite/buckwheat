@@ -1,18 +1,26 @@
-"""Tests of the `summarize` Compactor: its trigger and its summary."""
+"""Tests of `SummarizeCompactor`: its trigger and its summary."""
 
 import pytest
 from pydantic import ValidationError
 
-from buckwheat.compactors.base import Compactor
 from buckwheat.compactors.summarize import SummarizeCompactor
 from buckwheat.conversation import Compaction, Conversation
-from buckwheat.exceptions import ConfigError, ModelFailedError
+from buckwheat.exceptions import ModelFailedError
 from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import CompletionRunner, Model
 from buckwheat.turn import Turn
-from fakes import by_model, fake_litellm, litellm_response, make_turn, usages, without_ids
+from fakes import (
+    WORDS,
+    by_model,
+    failed_turn,
+    fake_litellm,
+    litellm_response,
+    make_turn,
+    without_ids,
+)
 
-WORDS = " ".join(["word"] * 15)
+# The input tokens of one summary call, as the fake LiteLLM response reports them.
+SUMMARY_PROMPT_TOKENS = 7
 SUMMARIZER = Model(litellm_id="openai/gpt-4o", litellm_params={"mock_response": "They met."})
 
 
@@ -22,10 +30,6 @@ def text(role: str, content: str) -> Message:
 
 def long_turns(count: int) -> list[Turn]:
     return [make_turn(f"{i} {WORDS}") for i in range(count)]
-
-
-def failed(turn: Turn) -> Turn:
-    return turn.model_copy(update={"response_messages": []})
 
 
 def make_compactor(**fields: object) -> SummarizeCompactor:
@@ -70,7 +74,7 @@ async def compact(
     )
 
 
-async def test_the_old_turns_become_compacted_turns_whose_message_is_the_summary() -> None:
+async def test_the_old_turns_become_a_compaction_whose_message_is_the_summary() -> None:
     turns = long_turns(4)
 
     result = await compact(turns, keep_recent_turns=2)
@@ -83,7 +87,7 @@ async def test_the_old_turns_become_compacted_turns_whose_message_is_the_summary
     assert result.turns == turns[2:]
 
 
-async def test_the_compacted_turns_carry_the_summed_spend_of_the_turns_it_replaces() -> None:
+async def test_the_compaction_carries_the_summed_spend_of_the_turns_it_replaces() -> None:
     turns = long_turns(4)
 
     result = await compact(turns, keep_recent_turns=2)
@@ -167,18 +171,23 @@ async def test_an_earlier_summary_leads_the_transcript_of_the_next_one(
     )
 
 
-async def test_the_call_is_recorded_in_the_ledger() -> None:
+async def test_the_summary_call_is_recorded_for_the_model_that_made_it() -> None:
     completion_runner = CompletionRunner()
 
     await compact(long_turns(4), completion_runner=completion_runner, keep_recent_turns=2)
 
-    assert list(usages(by_model(completion_runner))) == ["gpt-4o"]
+    assert list(by_model(completion_runner)) == ["gpt-4o"]
 
 
-async def test_a_summary_that_was_cut_off_fails_instead_of_replacing_the_turns(
+async def test_a_summary_that_was_cut_off_fails_but_the_ledger_keeps_what_it_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_litellm(monkeypatch, litellm_response("half a summ", finish_reason="length"))
+    fake_litellm(
+        monkeypatch,
+        litellm_response(
+            "half a summ", prompt_tokens=SUMMARY_PROMPT_TOKENS, finish_reason="length"
+        ),
+    )
     completion_runner = CompletionRunner()
 
     with pytest.raises(ModelFailedError, match="cut off by the token limit"):
@@ -189,13 +198,13 @@ async def test_a_summary_that_was_cut_off_fails_instead_of_replacing_the_turns(
             keep_recent_turns=2,
         )
 
-    assert by_model(completion_runner)["gpt-4o"].input_tokens == 7
+    assert by_model(completion_runner)["gpt-4o"].input_tokens == SUMMARY_PROMPT_TOKENS
 
 
 async def test_a_reply_without_text_fails_but_the_ledger_keeps_what_it_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_litellm(monkeypatch, litellm_response(None))
+    fake_litellm(monkeypatch, litellm_response(None, prompt_tokens=SUMMARY_PROMPT_TOKENS))
     completion_runner = CompletionRunner()
 
     with pytest.raises(ModelFailedError, match="no text"):
@@ -206,7 +215,7 @@ async def test_a_reply_without_text_fails_but_the_ledger_keeps_what_it_cost(
             keep_recent_turns=2,
         )
 
-    assert by_model(completion_runner)["gpt-4o"].input_tokens == 7
+    assert by_model(completion_runner)["gpt-4o"].input_tokens == SUMMARY_PROMPT_TOKENS
 
 
 def test_it_does_not_trigger_while_the_context_fits_the_window() -> None:
@@ -227,11 +236,12 @@ def test_it_does_not_trigger_while_the_context_size_is_unknown() -> None:
 
 def test_it_does_not_trigger_while_only_the_recent_turns_exist() -> None:
     assert not should_compact(long_turns(2), keep_recent_turns=2)
-    assert not should_compact([failed(make_turn("x")), *long_turns(2)], keep_recent_turns=2)
+    assert should_compact(long_turns(3), keep_recent_turns=2)
+    assert not should_compact([failed_turn(make_turn("x")), *long_turns(2)], keep_recent_turns=2)
 
 
 async def test_failed_turns_are_not_kept_as_recent_and_are_absorbed_with_their_spend() -> None:
-    turns = [failed(make_turn(f"0 {WORDS}")), *long_turns(3)]
+    turns = [failed_turn(make_turn(f"0 {WORDS}")), *long_turns(3)]
 
     result = await compact(turns, keep_recent_turns=2)
 
@@ -244,7 +254,7 @@ async def test_a_failed_turn_is_not_part_of_the_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests = fake_litellm(monkeypatch, litellm_response("short"))
-    turns = [failed(make_turn("FAILED ONE")), *long_turns(3)]
+    turns = [failed_turn(make_turn("FAILED ONE")), *long_turns(3)]
 
     await compact(turns, summarizer=Model(litellm_id="openai/gpt-4o"), keep_recent_turns=2)
 
@@ -253,40 +263,37 @@ async def test_a_failed_turn_is_not_part_of_the_transcript(
 
 
 async def test_failed_turns_after_the_cut_stay_where_they_are() -> None:
-    turns = [*long_turns(3), failed(make_turn(f"3 {WORDS}"))]
+    turns = [*long_turns(3), failed_turn(make_turn(f"3 {WORDS}"))]
 
     result = await compact(turns, keep_recent_turns=2)
 
     assert result.turns == turns[1:]
 
 
-def test_the_size_of_the_window_decides() -> None:
-    assert should_compact(long_turns(4), 45, 50, keep_recent_turns=2)
-    assert not should_compact(long_turns(4), 45, 1_000_000, keep_recent_turns=2)
-
-
-def test_an_unknown_context_window_is_a_configuration_error() -> None:
-    with pytest.raises(ConfigError, match="Missing 'context_window'"):
+def test_an_unknown_context_window_is_refused() -> None:
+    with pytest.raises(ValueError, match="Missing 'context_window'"):
         should_compact(long_turns(4), context_window=None)
 
 
 @pytest.mark.parametrize(
-    "fields", [{"threshold": 0}, {"threshold": 1.5}, {"keep_recent_turns": 0}], ids=str
+    "fields",
+    [
+        {"threshold": 0},
+        {"threshold": 1.5},
+        {"threshold": float("nan")},
+        {"keep_recent_turns": 0},
+        {"keep_recent_turns": -1},
+    ],
+    ids=str,
 )
 def test_a_threshold_outside_zero_to_one_or_no_kept_turns_is_rejected(
     fields: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=next(iter(fields))):
         make_compactor(**fields)
 
 
-def test_the_summarize_type_is_found_by_name() -> None:
-    entry = {
-        "type": "summarize",
-        "model": SUMMARIZER,
-        "instructions": "Summarize.",
-        "threshold": 0.8,
-        "keep_recent_turns": 2,
-    }
+def test_a_threshold_of_one_and_one_kept_turn_are_accepted() -> None:
+    compactor = make_compactor(threshold=1.0, keep_recent_turns=1)
 
-    assert isinstance(Compactor.registry.build(entry), SummarizeCompactor)
+    assert (compactor.threshold, compactor.keep_recent_turns) == (1.0, 1)

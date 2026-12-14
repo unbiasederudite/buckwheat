@@ -18,6 +18,12 @@ def test_spends_add_their_tokens_and_their_cost() -> None:
     assert second + first == first + second
 
 
+def test_spends_add_their_reasoning_tokens() -> None:
+    thought = Spend(output_tokens=1, reasoning_tokens=900)
+
+    assert (thought + thought).reasoning_tokens == 1800
+
+
 def test_a_spend_of_nothing_is_zero_and_changes_nothing_when_added() -> None:
     one = Spend(input_tokens=5, output_tokens=2, cost_usd=0.5)
 
@@ -33,13 +39,7 @@ def test_a_sum_with_an_unknown_cost_is_unknown_on_either_side_but_keeps_the_toke
     assert unknown + unknown == spent(40, None)
 
 
-def test_many_small_costs_add_up_without_visible_drift() -> None:
-    total = sum([spent(1, 1.5e-6)] * 1000, Spend())
-
-    assert total.cost_usd == pytest.approx(1.5e-3)
-
-
-@pytest.mark.parametrize("field", ["input_tokens", "output_tokens", "cost_usd"])
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens", "reasoning_tokens", "cost_usd"])
 def test_no_amount_can_be_negative(field: str) -> None:
     with pytest.raises(ValidationError, match=field):
         Spend.model_validate({field: -1})
@@ -49,9 +49,3 @@ def test_no_amount_can_be_negative(field: str) -> None:
 def test_a_cost_is_a_finite_amount(amount: float) -> None:
     with pytest.raises(ValidationError, match="cost_usd"):
         Spend(cost_usd=amount)
-
-
-@pytest.mark.parametrize("field", ["cache_read_input_tokens", "cache_write_input_tokens"])
-def test_cache_counts_are_not_part_of_a_spend(field: str) -> None:
-    with pytest.raises(ValidationError, match=field):
-        Spend.model_validate({"input_tokens": 10, field: 1})

@@ -11,10 +11,10 @@ from buckwheat.session.compaction_runner import CompactionRunner
 from buckwheat.session.stored_session import StoredSession
 from buckwheat.session_stores.in_memory import InMemorySessionStore
 from buckwheat.turn import Turn
-from fakes import LARGE, SMALL, FakeCompactor, make_turn
+from fakes import LARGE, SMALL, WINDOWED_SMALL, FakeCompactor, make_turn
 
 
-async def open_session(store: InMemorySessionStore, turns: list[Turn]) -> str:
+async def make_stored_session_id(store: InMemorySessionStore, turns: list[Turn]) -> str:
     session_id = await store.create_session()
     for turn in turns:
         await store.add_turn(session_id, turn)
@@ -26,22 +26,21 @@ async def compact(
     store: InMemorySessionStore,
     turns: list[Turn],
     model: Model = SMALL,
-    completion_runner: CompletionRunner | None = None,
 ) -> list[str]:
-    session_id = await open_session(store, turns)
+    session_id = await make_stored_session_id(store, turns)
     runner = CompactionRunner(StoredSession(store, session_id))
     conversation = await store.get_conversation(session_id)
     request = CompactionRequest(
         conversation=conversation,
         compactor=compactor,
-        completion_runner=completion_runner or CompletionRunner(),
+        completion_runner=CompletionRunner(),
         turn_model=model,
     )
     kept = await runner.compact(request)
     return [message.text for message in kept.context]
 
 
-async def test_it_returns_the_history_unchanged_and_stores_nothing_if_the_trigger_says_no() -> None:
+async def test_it_returns_the_conversation_and_stores_nothing_if_the_compactor_says_no() -> None:
     store = InMemorySessionStore()
     turns = [make_turn("a"), make_turn("b")]
     compactor = FakeCompactor(after_turns=3)
@@ -54,7 +53,7 @@ async def test_it_returns_the_history_unchanged_and_stores_nothing_if_the_trigge
     assert (await store.get_conversation(session_id)).turns == turns
 
 
-async def test_it_stores_the_compacted_history_and_returns_it_if_triggered() -> None:
+async def test_it_stores_the_compacted_conversation_and_returns_it_if_triggered() -> None:
     store = InMemorySessionStore()
     turns = [make_turn(text) for text in "abcd"]
     compactor = FakeCompactor(after_turns=4, keep=1)
@@ -70,28 +69,27 @@ async def test_it_stores_the_compacted_history_and_returns_it_if_triggered() -> 
     assert stored.turns == turns[-1:]
 
 
-async def test_it_calls_the_compactions_own_model_with_its_params_if_one_is_named() -> None:
+async def test_it_calls_the_compactors_own_model_with_its_params_over_those_of_the_model() -> None:
     compactor = FakeCompactor(after_turns=1, model=LARGE, model_params={"temperature": 0.9})
 
-    await compact(compactor, InMemorySessionStore(), [make_turn("a")], model=SMALL)
+    await compact(compactor, InMemorySessionStore(), [make_turn("a")], model=WINDOWED_SMALL)
 
     [used] = compactor.compacted_with
     assert used.litellm_id == LARGE.litellm_id
-    assert used.litellm_params["temperature"] == 0.9
+    assert used.litellm_params == {"temperature": 0.9}  # LARGE says 0.2
+    assert LARGE.litellm_params == {"temperature": 0.2}  # the Model itself is unchanged
+    assert compactor.calls[0][0] == 100  # the window is that of the Turn's Model
 
 
-async def test_it_calls_the_turns_model_if_the_compaction_names_none() -> None:
+async def test_it_calls_the_turns_model_if_the_compactor_names_none() -> None:
     compactor = FakeCompactor(after_turns=1)
 
     await compact(compactor, InMemorySessionStore(), [make_turn("a")], model=SMALL)
 
-    [used] = compactor.compacted_with
-    assert used.litellm_id == SMALL.litellm_id
+    assert compactor.compacted_with == [SMALL]  # as it is, with no params added
 
 
-async def test_it_raises_a_compaction_error_with_the_cause_and_keeps_the_turns_if_it_fails() -> (
-    None
-):
+async def test_it_raises_a_compactor_error_with_the_cause_and_keeps_the_turns_if_it_fails() -> None:
     store = InMemorySessionStore()
     turns = [make_turn("a")]
     compactor = FakeCompactor(after_turns=1, error=ModelFailedError("Cannot read response"))
@@ -114,16 +112,3 @@ async def test_it_lets_a_cancellation_through_and_keeps_the_turns() -> None:
 
     [session_id] = await store.get_sessions()
     assert (await store.get_conversation(session_id)).turns == turns
-
-
-async def test_the_kept_turns_are_stored_as_they_were() -> None:
-    store = InMemorySessionStore()
-    turns = [make_turn(text) for text in "abcd"]
-    session_id = await open_session(store, turns)
-    runner = CompactionRunner(StoredSession(store, session_id))
-    conversation = await store.get_conversation(session_id)
-    compactor = FakeCompactor(after_turns=4, keep=1)
-
-    await runner.compact(CompactionRequest(conversation, compactor, CompletionRunner(), SMALL))
-
-    assert (await store.get_conversation(session_id)).turns == turns[-1:]

@@ -1,4 +1,4 @@
-"""The Session and what runs its Turns."""
+"""The Session class."""
 
 from buckwheat.session.session import Session
 

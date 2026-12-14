@@ -1,1 +1,1 @@
-"""Compactor plugins; the module name is the Compactor type."""
+"""The Compactor base class and the built-in Compactors."""

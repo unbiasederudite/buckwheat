@@ -5,22 +5,19 @@ import logging
 import time
 from abc import abstractmethod
 from collections.abc import Mapping
-from typing import Any, ClassVar, final
+from typing import Any, final
 
 from pydantic import Field
 
 from buckwheat.exceptions import ToolFailedError
-from buckwheat.logs import current_turn_fields, milliseconds_since
+from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.plugin import Plugin
-from buckwheat.registry import PluginRegistry
 
 logger = logging.getLogger(__name__)
 
 
-class Tool(Plugin, package_name="buckwheat.tools"):
+class Tool(Plugin):
     """A capability that a model can call."""
-
-    registry: ClassVar[PluginRegistry["Tool"]]
 
     name: str = Field(min_length=1)
     """The name a model calls the Tool by."""
@@ -53,7 +50,7 @@ class Tool(Plugin, package_name="buckwheat.tools"):
 
         Raises:
             ToolFailedError: If the call fails or times out.
-            Exception: Other errors from the plugin pass through unchanged.
+            Exception: Other errors of the Tool pass through unchanged.
         """
         started = time.monotonic()
         timeout = asyncio.timeout(self.timeout)
@@ -64,13 +61,13 @@ class Tool(Plugin, package_name="buckwheat.tools"):
             except TimeoutError as error:
                 if not timeout.expired():
                     raise  # The Tool's own timeout error, not this timeout.
-                msg = f"Cannot run tool: timed out after {self.timeout} seconds"
+                msg = f"Cannot run tool: timed out after {self.timeout} seconds ('timeout')"
                 raise ToolFailedError(msg) from error
         except asyncio.CancelledError:
             logger.debug(
                 "tool_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "cancelled",
                     "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
@@ -81,7 +78,7 @@ class Tool(Plugin, package_name="buckwheat.tools"):
             logger.warning(
                 "tool_call_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
@@ -92,7 +89,7 @@ class Tool(Plugin, package_name="buckwheat.tools"):
         logger.debug(
             "tool_call_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
                 "tool_name": self.name,
                 "duration_ms": milliseconds_since(started),

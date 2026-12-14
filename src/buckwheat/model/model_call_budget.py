@@ -1,11 +1,11 @@
-"""The ModelCallBudget."""
+"""The ModelCallBudget, the limit on further model calls."""
 
 from buckwheat.exceptions import ModelFailedError
 from buckwheat.model.model_call_ledger import ModelCallLedger
 
 
 class ModelCallBudget:
-    """How many further calls a ModelCallLedger may get, counted from when the budget is made."""
+    """The limit on further calls to a ModelCallLedger, counted from when the budget is made."""
 
     def __init__(self, ledger: ModelCallLedger, max_calls: int) -> None:
         """Create a ModelCallBudget that starts now.
@@ -26,5 +26,8 @@ class ModelCallBudget:
         """
         calls_made = len(self._ledger) - self._baseline_calls
         if calls_made >= self._max_calls:
-            msg = f"Cannot call model: {calls_made} calls made, the limit is {self._max_calls}"
+            msg = (
+                f"Cannot call model: {calls_made} calls made, "
+                f"the limit is {self._max_calls} ('max_model_calls')"
+            )
             raise ModelFailedError(msg)

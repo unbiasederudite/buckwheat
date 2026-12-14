@@ -1,6 +1,7 @@
-"""The Session."""
+"""The Session, a stored Conversation that runs Turns."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from buckwheat.agents.base import Agent
 from buckwheat.logs import bind_session
@@ -21,7 +22,7 @@ class Session:
         """Create a Session.
 
         Args:
-            stored_session: The Session as the store holds it.
+            stored_session: The StoredSession of the Session.
         """
         self._stored_session = stored_session
         self._turn_runner = TurnRunner(stored_session)
@@ -46,7 +47,7 @@ class Session:
         """Get what the Session spent on all its Turns.
 
         Returns:
-            The total tokens and cost, including that of compacted Turns.
+            The tokens and cost of the whole Session, including that of compacted Turns.
 
         Raises:
             SessionNotFoundError: If the Session no longer exists in the SessionStore.
@@ -58,6 +59,7 @@ class Session:
         agent: Agent,
         prompt: str,
         model: Model | None = None,
+        model_params: Mapping[str, Any] | None = None,
         tools: Sequence[Tool] | None = None,
     ) -> Turn:
         """Run one Turn.
@@ -66,6 +68,8 @@ class Session:
             agent: The Agent that runs the Turn.
             prompt: The text of the user's message.
             model: The Model to use; the Agent's if omitted.
+            model_params: Extra arguments for the model calls, over the Agent's and the
+                Model's; none if omitted.
             tools: The Tools to offer; the Agent's if omitted, none if empty.
 
         Returns:
@@ -73,12 +77,13 @@ class Session:
 
         Raises:
             SessionNotFoundError: If the Session no longer exists in the SessionStore.
-            NotAllowedError: If the message is blank or a Tool is listed twice.
+            ValueError: If the prompt is blank or a Tool is listed twice.
             SessionBusyError: If the Session is already running a Turn.
             TurnFailedError: If the Turn fails; it is stored first if it has a model call.
             asyncio.CancelledError: If cancelled; a Turn with a model call is stored first.
+            Exception: Other errors of the SessionStore pass through unchanged.
         """
-        request = TurnRequest(agent, prompt, model, tools)
+        request = TurnRequest(agent, prompt, model, model_params, tools)
         async with self._stored_session.claim():
             with bind_session(self.id):
                 return await self._turn_runner.run(request)

@@ -22,7 +22,8 @@ def test_a_budget_allows_calls_until_the_maximum_is_made() -> None:
     budget.check()
     record_calls(model_call_ledger, 1)
     with pytest.raises(
-        ModelFailedError, match=r"^Cannot call model: 2 calls made, the limit is 2$"
+        ModelFailedError,
+        match=r"^Cannot call model: 2 calls made, the limit is 2 \('max_model_calls'\)$",
     ):
         budget.check()
 
@@ -34,5 +35,12 @@ def test_a_budget_counts_only_the_calls_made_after_it_was_made() -> None:
 
     budget.check()
     record_calls(model_call_ledger, 1)
-    with pytest.raises(ModelFailedError, match="1 calls made"):
+    with pytest.raises(ModelFailedError, match=r"^Cannot call model: 1 calls made, the limit is 1"):
+        budget.check()
+
+
+def test_a_budget_of_no_calls_refuses_the_first_call() -> None:
+    budget = ModelCallBudget(ModelCallLedger(), 0)
+
+    with pytest.raises(ModelFailedError, match="0 calls made, the limit is 0"):
         budget.check()

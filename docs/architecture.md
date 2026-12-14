@@ -16,7 +16,7 @@ flowchart TD
 
     subgraph Application["Your application [Container: Python]"]
         App["Your app code<br/>[Component: Python]<br/>Starts conversations"]
-        Harness["Harness<br/>[Component: Python]<br/>Creates and gets Sessions"]
+        Harness["Harness<br/>[Component: Python]<br/>Creates, gets and deletes Sessions"]
         Session["Session<br/>[Component: Python]<br/>Runs one conversation"]
         SessionStore["SessionStore<br/>[Component: Python plugin family]<br/>Stores conversations"]
         Compactor["Compactor<br/>[Component: Python plugin family]<br/>Shortens conversations"]
@@ -26,7 +26,7 @@ flowchart TD
     end
     Provider["Model provider<br/>[Software System]<br/>Runs language models"]
 
-    App -->|"creates and gets Sessions with"| Harness
+    App -->|"creates, gets and deletes Sessions with"| Harness
     App -->|"sends messages to"| Session
     Harness -->|"creates"| Session
     Harness -->|"creates and looks up Sessions in"| SessionStore
@@ -68,7 +68,7 @@ sequenceDiagram
     Session->>Session: check the request
     Session->>SessionStore: claim Session and read its conversation
     SessionStore-->>Session: conversation
-    opt Compactor is configured and says it is needed
+    opt Agent has a Compactor and it says compaction is needed
         Session->>Compactor: shorten conversation
         opt Compactor calls Model
             Compactor->>CompletionRunner: call
@@ -108,14 +108,13 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 | Part | Role |
 |---|---|
 | `__init__.py` | Public API |
-| `config.py`, `bootstrap.py` | Configuration and startup |
 | `harness.py` | Creating, getting and deleting Sessions |
 | `session/` | The Session and its request rules; running, saving and compacting a Turn |
 | `agents/`, `tools/`, `session_stores/`, `compactors/` | Plugin families: contract in `base.py`, built-ins beside it |
-| `plugin.py`, `registry.py`, `loader.py` | Plugin base, class selection by `type`, code loading |
+| `plugin.py` | The Plugin base: settings checked when it is created |
 | `model/` | The Model, the CompletionRunner that calls a Model and records each call, the translation to and from LiteLLM, and the record of calls it keeps, with their tokens and cost (`Spend`) |
 | `message.py`, `turn.py`, `conversation.py` | Conversation |
 | `exceptions.py`, `logs.py` | Errors and logging |
-| `strict.py`, `names.py` | Base for the library's Pydantic models; check of repeated names |
+| `strict.py` | Base for the library's Pydantic models |
 
 Rules for changing the code are in the [conventions](conventions.md).

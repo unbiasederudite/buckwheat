@@ -2,18 +2,14 @@
 
 from abc import abstractmethod
 from contextlib import AbstractAsyncContextManager
-from typing import ClassVar
 
 from buckwheat.conversation import Conversation
 from buckwheat.plugin import Plugin
-from buckwheat.registry import PluginRegistry
 from buckwheat.turn import Turn
 
 
-class SessionStore(Plugin, package_name="buckwheat.session_stores"):
-    """The storage of Sessions and their Conversation."""
-
-    registry: ClassVar[PluginRegistry["SessionStore"]]
+class SessionStore(Plugin):
+    """The storage of Sessions."""
 
     @abstractmethod
     async def create_session(self) -> str:
@@ -39,7 +35,7 @@ class SessionStore(Plugin, package_name="buckwheat.session_stores"):
             session_id: The id of the Session.
 
         Returns:
-            True if the Session exists.
+            Whether the Session exists.
         """
 
     @abstractmethod
@@ -93,7 +89,7 @@ class SessionStore(Plugin, package_name="buckwheat.session_stores"):
 
     @abstractmethod
     def claim_session(self, session_id: str) -> AbstractAsyncContextManager[None]:
-        """Claim a Session for one Turn.
+        """Claim a Session within an `async with` block, so that no one else can.
 
         Args:
             session_id: The id of the Session.
@@ -102,6 +98,6 @@ class SessionStore(Plugin, package_name="buckwheat.session_stores"):
             An async context manager that holds the claim.
 
         Raises:
-            SessionNotFoundError: If the Session does not exist.
-            SessionBusyError: If the Session is already claimed.
+            SessionNotFoundError: If the Session does not exist, when the claim is entered.
+            SessionBusyError: If the Session is already claimed, when the claim is entered.
         """

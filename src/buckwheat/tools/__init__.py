@@ -1,1 +1,1 @@
-"""Tool plugins; the module name is the Tool type."""
+"""The Tool base class and the built-in Tools."""

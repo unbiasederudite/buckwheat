@@ -1,4 +1,4 @@
-"""The reading of a LiteLLM response."""
+"""The functions that read a LiteLLM response."""
 
 import json
 from collections.abc import Iterator
@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from buckwheat.exceptions import ModelFailedError, describe_error
+from buckwheat.exceptions import ModelFailedError
 from buckwheat.message import MessagePart, TextPart, ToolCallPart
 from buckwheat.model.spend import Spend
 
@@ -26,7 +26,7 @@ def _raising_model_failed() -> Iterator[None]:
     except ModelFailedError:
         raise
     except Exception as error:
-        msg = f"Cannot read response (Caused by {describe_error(error)})"
+        msg = "Cannot read response"
         raise ModelFailedError(msg) from error
 
 
@@ -69,19 +69,20 @@ def read_spend(response: Any) -> Spend:
 
 
 @_raising_model_failed()
-def read_finish_reason(response: Any) -> str:
+def read_finish_reason(response: Any) -> str | None:
     """Read why the model stopped.
 
     Args:
         response: The LiteLLM response.
 
     Returns:
-        The finish reason.
+        The finish reason, or None if the response has none.
 
     Raises:
         ModelFailedError: If the response cannot be read.
     """
-    return response.choices[0].finish_reason  # type: ignore[no-any-return]
+    finish_reason: str | None = response.choices[0].finish_reason
+    return finish_reason
 
 
 @_raising_model_failed()
@@ -95,7 +96,8 @@ def read_message_parts(response: Any) -> list[MessagePart]:
         The parts: the text, if any, then the tool calls.
 
     Raises:
-        ModelFailedError: If the response is cut off, withheld, empty or cannot be read.
+        ModelFailedError: If the response is cut off, withheld, empty or cannot be read, or the
+            arguments of a tool call are not a JSON object.
     """
     choice = response.choices[0]
     problem = _UNFINISHED_REASONS.get(choice.finish_reason)

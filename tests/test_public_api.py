@@ -1,26 +1,27 @@
 """The public API: what `from buckwheat import ...` offers, which is all that is supported."""
 
-import ast
 import pkgutil
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from typing import Any
 
 import pytest
+from examples.custom_plugins.agent import ToolLoopAgent
+from examples.custom_plugins.compactor import KeepLastTurn
+from examples.custom_plugins.session_store import DictSessionStore
+from examples.custom_plugins.tool import ShoutTool
 
 import buckwheat
-from e2e_support import make_config, session_from_config
+from buckwheat import Harness, Model
+from fakes import start_session
 from scripted_provider import ScriptedProvider, text_reply, tool_reply
 
 PUBLIC_NAMES = {
-    # load a config and chat
-    "Config",
+    # set up and chat
     "Session",
     "Harness",
     "Conversation",
-    "build_harness",
-    "load_config",
     # read what happened
     "Message",
     "ModelCall",
@@ -34,9 +35,7 @@ PUBLIC_NAMES = {
     "AgentError",
     "AgentFailedError",
     "CompactorFailedError",
-    "ConfigError",
     "ModelFailedError",
-    "NotAllowedError",
     "SessionBusyError",
     "SessionNotFoundError",
     "ToolFailedError",
@@ -51,11 +50,7 @@ PUBLIC_NAMES = {
     "CompletionRequest",
     "CompletionRunner",
     "Plugin",
-    "PluginRegistry",
     "Tool",
-    # print the logs
-    "JsonFormatter",
-    "TextFormatter",
 }
 MODULES = [info.name for info in pkgutil.walk_packages(buckwheat.__path__, "buckwheat.")]
 
@@ -82,21 +77,22 @@ def test_each_module_can_be_the_first_one_imported(module: str) -> None:
     assert run_python(f"import {module}") == 0
 
 
-def test_the_sample_plugins_import_only_the_public_names() -> None:
-    tree = ast.parse(
-        (Path(__file__).parent.parent / "examples" / "custom_plugins" / "plugins.py").read_text()
+def sample_agent(provider: ScriptedProvider, **fields: Any) -> ToolLoopAgent:
+    model = Model(
+        litellm_id="openai/gpt-4o-mini",
+        litellm_params={"api_base": provider.url, "num_retries": 0, "timeout": 10},
     )
-
-    ours = [
-        node.module
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and str(node.module).startswith("buckwheat")
-    ]
-    assert ours == ["buckwheat"]
+    return ToolLoopAgent(
+        name="assistant",
+        instructions="Answer briefly.",
+        model=model,
+        tools=[ShoutTool(name="shout")],
+        **fields,
+    )
 
 
 async def test_plugins_written_with_the_public_names_run_a_conversation(
-    tmp_path: Path, scripted: Callable[..., ScriptedProvider]
+    scripted: Callable[..., ScriptedProvider],
 ) -> None:
     provider = scripted(
         tool_reply(("c1", "shout", '{"word": "hi"}')),
@@ -104,21 +100,8 @@ async def test_plugins_written_with_the_public_names_run_a_conversation(
         text_reply("two"),
         text_reply("three"),
     )
-    config = make_config(
-        provider,
-        agents={
-            "assistant": {
-                "type": "examples.custom_plugins.plugins:ToolLoopAgent",
-                "instructions": "Answer briefly.",
-                "model": "small",
-                "tools": ["shout"],
-            }
-        },
-        compactor={"type": "examples.custom_plugins.plugins:KeepLastTurn"},
-    )
-    config["session_store"] = {"type": "examples.custom_plugins.plugins:DictSessionStore"}
-    config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await session_from_config(tmp_path, config, "assistant")
+    agent = sample_agent(provider, compactor=KeepLastTurn())
+    session = await start_session(Harness(DictSessionStore()), agent)
 
     first = await session.run_turn("shout hi")
     second = await session.run_turn("again")
@@ -137,25 +120,14 @@ async def test_plugins_written_with_the_public_names_run_a_conversation(
 
 
 async def test_the_sample_agent_gives_the_model_tool_errors_instead_of_failing_the_turn(
-    tmp_path: Path, scripted: Callable[..., ScriptedProvider]
+    scripted: Callable[..., ScriptedProvider],
 ) -> None:
     provider = scripted(
         tool_reply(("c1", "shout", "{}"), ("c2", "unknown", "{}")),
         text_reply("Sorry."),
     )
-    config = make_config(
-        provider,
-        agents={
-            "assistant": {
-                "type": "examples.custom_plugins.plugins:ToolLoopAgent",
-                "instructions": "Answer briefly.",
-                "model": "small",
-                "tools": ["shout"],
-            }
-        },
-    )
-    config["tools"] = {"shout": {"type": "examples.custom_plugins.plugins:ShoutTool"}}
-    session = await session_from_config(tmp_path, config, "assistant")
+    agent = sample_agent(provider)
+    session = await start_session(Harness(DictSessionStore()), agent)
 
     turn = await session.run_turn("shout")
 

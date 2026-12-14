@@ -1,4 +1,4 @@
-"""A simple LangGraph Agent: the chat model answers, and runs the tools it asks for."""
+"""The graph of the quick start: LangGraph code, which a `LangGraphAgent` runs."""
 
 from typing import Any
 
@@ -12,7 +12,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 def build_graph(
     llm: BaseChatModel, tools: list[BaseTool]
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Build the graph: the chat model, and a node that runs the tools it asks for.
+    """Build the graph: the chat model answers, and a node runs the tools it asks for.
 
     Args:
         llm: The chat model.
@@ -21,10 +21,10 @@ def build_graph(
     Returns:
         The compiled graph.
     """
-    model = llm.bind_tools(tools)
+    model_with_tools = llm.bind_tools(tools)
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
-        return {"messages": [await model.ainvoke(state["messages"])]}
+        return {"messages": [await model_with_tools.ainvoke(state["messages"])]}
 
     builder = StateGraph(MessagesState)
     builder.add_node("call_model", call_model)

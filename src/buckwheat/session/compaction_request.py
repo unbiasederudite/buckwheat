@@ -1,4 +1,4 @@
-"""The CompactionRequest."""
+"""The CompactionRequest, what one compaction works on."""
 
 from dataclasses import dataclass
 
@@ -12,16 +12,16 @@ class CompactionRequest:
     """What one compaction works on."""
 
     conversation: Conversation
-    """What the Session holds."""
+    """The Conversation to compact."""
 
     compactor: Compactor
-    """How the Conversation is shortened, and when."""
+    """The Compactor that decides whether to compact, and compacts."""
 
     completion_runner: CompletionRunner
-    """What calls a Model and records each call."""
+    """The CompletionRunner that calls the Model and records each call."""
 
     turn_model: Model
-    """The Model of the Turn."""
+    """The Turn's Model."""
 
     @property
     def effective_model(self) -> Model:

@@ -1,10 +1,10 @@
-"""The TurnSaver."""
+"""The TurnSaver, what stores a Turn of a Session."""
 
 import asyncio
 import logging
 import time
 
-from buckwheat.logs import current_turn_fields, milliseconds_since
+from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.session.stored_session import StoredSession
 from buckwheat.turn import Turn
 
@@ -12,13 +12,13 @@ logger = logging.getLogger(__name__)
 
 
 class TurnSaver:
-    """What stores the Turns of a Session, also the failed ones, and logs it."""
+    """What stores a Turn of a Session and logs it."""
 
     def __init__(self, stored_session: StoredSession) -> None:
         """Create a TurnSaver.
 
         Args:
-            stored_session: The Session as the store holds it.
+            stored_session: The StoredSession of the Session.
         """
         self._stored_session = stored_session
 
@@ -31,6 +31,7 @@ class TurnSaver:
         Raises:
             SessionNotFoundError: If the Session no longer exists in the SessionStore.
             asyncio.CancelledError: If cancelled while storing.
+            Exception: Other errors of the SessionStore pass through unchanged.
         """
         started = time.monotonic()
         try:
@@ -39,7 +40,7 @@ class TurnSaver:
             logger.info(
                 "turn_save_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "cancelled",
                     "duration_ms": milliseconds_since(started),
                 },
@@ -49,7 +50,7 @@ class TurnSaver:
             logger.warning(
                 "turn_save_finished",
                 extra={
-                    **current_turn_fields(),
+                    **get_log_fields(),
                     "status": "failed",
                     "duration_ms": milliseconds_since(started),
                 },
@@ -59,7 +60,7 @@ class TurnSaver:
         logger.debug(
             "turn_save_finished",
             extra={
-                **current_turn_fields(),
+                **get_log_fields(),
                 "status": "completed",
                 "duration_ms": milliseconds_since(started),
             },

@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: accepted, in part replaced by 0007
 ---
 
 # Objects hold the objects they use, not their names
+
+The configuration file and the `module:function` text that this record describes were removed later: see [0007](0007-no-configuration-in-the-library.md).
 
 An Agent holds its `Model` and `Tools`, a Compactor holds its `Model`, a `Harness` takes its Agents, and `run_turn` takes a `Model` and `Tool`s. Names appear only in the configuration file and in stored data, such as the Agent name a stored Turn keeps. `Config` turns the names of a file into objects when it loads.
 
