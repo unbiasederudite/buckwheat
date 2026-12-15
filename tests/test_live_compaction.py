@@ -1,6 +1,6 @@
 """Real calls: compaction with good settings, end to end; opt-in with `make live`."""
 
-import examples.quick_start.tool
+import examples.quick_start.tools
 
 from buckwheat.tools.python import PythonTool
 from e2e_support import make_compactor
@@ -22,7 +22,7 @@ async def session_with(window: int | None = 150, tools: bool = False) -> AgentSe
     compactor = make_compactor(
         model, model_params={"temperature": 0, "max_tokens": 300}, threshold=0.5
     )
-    tool = PythonTool(function=examples.quick_start.tool.current_time, max_result_chars=2000)
+    tool = PythonTool(function=examples.quick_start.tools.current_time, max_result_chars=2000)
     return await live_session(
         [tool] if tools else [], model, max_model_calls=6, compactor=compactor
     )

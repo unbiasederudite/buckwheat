@@ -79,7 +79,7 @@ async def test_the_spend_of_a_tool_loop_is_counted_and_adds_up_in_the_session() 
 
     for turn in (first, second):
         [model_id] = by_model(turn)
-        assert model_id.startswith("gpt-4o-mini")
+        assert model_id.startswith("gpt-6-luna")
         assert turn.spend.input_tokens > 0
         assert turn.spend.output_tokens > 0
         assert turn.spend.cost_usd is not None

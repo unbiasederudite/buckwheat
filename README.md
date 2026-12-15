@@ -5,7 +5,7 @@
 
 A multi-framework agent harness library for Python.
 
-Buckwheat aims to provide one interface for using agents from different frameworks in one application. Currently, only LangGraph is supported.
+Buckwheat aims to provide one interface for using agents from different frameworks in one application. Currently, LangGraph and LangChain are supported.
 
 The framework runs your agent. Buckwheat manages what's around it: models, tools, conversation history, compaction, limits, and token and cost tracking.
 
@@ -33,29 +33,31 @@ With uv:
 uv add "buckwheat[langgraph]"
 ```
 
+For a LangChain Agent, install `buckwheat[langchain]` instead.
+
 ## Quick start
 
-This walks through the [example](https://github.com/unbiasederudite/buckwheat/tree/main/examples/quick_start/): a LangGraph agent that uses a tool to tell you the time in Vienna. You don't need to install Buckwheat first. You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and an OpenAI API key. The example makes real calls, which may cost money, so your OpenAI balance should have at least a couple of cents.
+This walks through the [example](https://github.com/unbiasederudite/buckwheat/tree/main/examples/quick_start/): a LangGraph agent that uses a tool to tell you the time in Vienna, and a LangChain agent that answers a follow-up. You don't need to install Buckwheat first. You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and an OpenAI API key. The example makes real calls, which may cost money, so your OpenAI balance should have at least a couple of cents.
 
 1. **Get the code.** Clone the repository and install its dependencies:
 
    ```bash
    git clone https://github.com/unbiasederudite/buckwheat.git
    cd buckwheat
-   uv sync --extra langgraph
+   uv sync --extra langchain
    ```
 
-2. **The tool:** [tool.py](https://github.com/unbiasederudite/buckwheat/blob/main/examples/quick_start/tool.py) has `current_time`, a plain Python function. Its docstring and type hints tell the model how to use it.
+2. **The tool:** [tools.py](https://github.com/unbiasederudite/buckwheat/blob/main/examples/quick_start/tools.py) has `current_time`, a plain Python function. Its docstring and type hints tell the model how to use it.
 
-3. **The graph:** [agent.py](https://github.com/unbiasederudite/buckwheat/blob/main/examples/quick_start/agent.py) is LangGraph code. Its `build_graph` function receives the chat model and the tools from Buckwheat and returns a graph that calls the model and runs the tools it asks for.
+3. **The graph:** [graph.py](https://github.com/unbiasederudite/buckwheat/blob/main/examples/quick_start/graph.py) is LangGraph code. Its `build_graph` function receives the chat model and the tools from Buckwheat and returns a graph that calls the model and runs the tools it asks for.
 
 4. **The conversation:** [main.py](https://github.com/unbiasederudite/buckwheat/blob/main/examples/quick_start/main.py) connects everything in code:
    - a `Model`: the AI model to call
    - a `PythonTool`: the `current_time` function as a tool
-   - a `LangGraphAgent`: built by `build_graph`, with its instructions, model, tool and a limit on model calls
+   - a `LangGraphAgent`, which runs the graph, and a `LangChainAgent`, which needs no graph, each with instructions, the model, the tool and a limit on model calls
    - a `SummarizeCompactor`: when a conversation gets long, replaces older turns with a summary
 
-   It puts the agent in a `Harness` with an in-memory session store (conversations are kept only while the program runs) and starts a conversation. It asks a question, then a follow-up that needs the conversation history. It prints both answers and the total tokens and estimated cost.
+   It creates a session in a `Harness` with an in-memory session store (conversations are kept only while the program runs). The LangGraph agent answers a question, and the LangChain agent answers a follow-up from the same conversation. It prints each turn step by step (the question, each model call with its tokens and cost, the tool calls and results, and the reply), then the session's total.
 
 5. **Run it.** Create your `.env` file:
 
@@ -71,6 +73,7 @@ This walks through the [example](https://github.com/unbiasederudite/buckwheat/tr
 
 **Next steps:**
 
+- [Run the second example](https://github.com/unbiasederudite/buckwheat/tree/main/examples/static_and_dynamic/), a calculator whose graph has its own model and tools next to the ones of each turn: `uv run --env-file .env python -m examples.static_and_dynamic.main`
 - [Choose a different model or tools for each turn](https://github.com/unbiasederudite/buckwheat/blob/main/docs/usage.md#conversations)
 - [Add your own agent framework, tools, session store or compactor](https://github.com/unbiasederudite/buckwheat/blob/main/docs/plugins.md)
 

@@ -99,13 +99,11 @@ async def test_a_provider_that_names_no_model_leaves_the_name_of_the_requested_o
 
 
 async def real_litellm_session(
-    provider: ScriptedProvider, entrypoint: Callable[..., Any]
+    provider: ScriptedProvider, function: Callable[..., Any]
 ) -> AgentSession:
     params = {"api_base": provider.url, "num_retries": 0, "timeout": 10}
     model = Model(litellm_id="openai/gpt-4o", litellm_params=params)
-    agent = LangGraphAgent(
-        name="helper", instructions="Be brief.", model=model, entrypoint=entrypoint
-    )
+    agent = LangGraphAgent(name="helper", instructions="Be brief.", model=model, function=function)
     return await make_session(agent)
 
 

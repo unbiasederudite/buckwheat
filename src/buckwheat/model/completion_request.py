@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from buckwheat.message import Message
 from buckwheat.model.model import Model
-from buckwheat.tools.base import Tool
+from buckwheat.model.tool_definition import ToolDefinition
 
 
 @dataclass(frozen=True)
@@ -21,5 +21,5 @@ class CompletionRequest:
     messages: list[Message]
     """The Messages to reply to, oldest first."""
 
-    tools: Mapping[str, Tool] = field(default_factory=dict)
-    """The Tools that may be called, by name; none if omitted."""
+    tools: Mapping[str, ToolDefinition] = field(default_factory=dict)
+    """The tools that may be called, by name; none if omitted."""

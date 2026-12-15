@@ -1,6 +1,8 @@
-"""LangGraph factories used by the tests: `build_graph(llm)` or `build_graph(llm, tools)`."""
+"""LangGraph functions used by the tests: `build_graph(llm)` or `build_graph(llm, tools)`."""
 
+import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -16,8 +18,13 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
+import tool_samples
+from buckwheat.agents.langchain_adapter.langchain_model import LangChainModel
+from buckwheat.agents.langchain_adapter.langchain_tool import LangChainTool
 from buckwheat.agents.langgraph import LangGraphAgent
 from buckwheat.exceptions import ModelFailedError
+from buckwheat.model import Model
+from buckwheat.tools.python import PythonTool
 from fakes import SMALL
 
 Graph = CompiledStateGraph[Any, Any, Any, Any]
@@ -37,11 +44,11 @@ def build_single(llm: BaseChatModel) -> Graph:
 
 
 def make_langgraph_agent(
-    entrypoint: Callable[..., Any] = build_single, **fields: Any
+    function: Callable[..., Any] = build_single, **fields: Any
 ) -> LangGraphAgent:
-    """Make a LangGraph Agent named `helper` that runs the graph the entrypoint builds."""
+    """Make a LangGraph Agent named `helper` that runs the graph the function builds."""
     return LangGraphAgent(
-        instructions="Be brief.", name="helper", model=SMALL, entrypoint=entrypoint, **fields
+        instructions="Be brief.", name="helper", model=SMALL, function=function, **fields
     )
 
 
@@ -201,6 +208,11 @@ def build_not_a_graph(llm: BaseChatModel) -> int:
     return 42
 
 
+def build_not_compiled(llm: BaseChatModel) -> StateGraph[MessagesState]:
+    """Build a graph and forget to compile it."""
+    return StateGraph(MessagesState).add_node("n", lambda state: {"messages": []})
+
+
 NOT_CALLABLE = 42
 
 
@@ -302,12 +314,12 @@ def build_with_two_required_options(llm: BaseChatModel, first: int, second: int)
 
 @tool
 def script_only_tool(text: str) -> str:
-    """A tool the script defines itself; the Agent is not given it."""
+    """A tool the script defines itself."""
     return text
 
 
-def build_with_unoffered_tool(llm: BaseChatModel) -> Graph:
-    """Build a graph whose model is bound to a tool that was not given to the Agent."""
+def build_with_a_plain_langchain_tool(llm: BaseChatModel) -> Graph:
+    """Build a graph whose model is bound to a tool made with LangChain's `@tool`."""
     model = llm.bind_tools([script_only_tool])
 
     async def call_model(state: MessagesState) -> dict[str, list[Any]]:
@@ -341,3 +353,83 @@ def build_with_an_option(llm: BaseChatModel, verbose: bool = False) -> Graph:
         msg = "verbose must keep its default"
         raise TypeError(msg)
     return build_single(llm)
+
+
+# A chat model made once, at module level, shared by every Turn that runs these graphs.
+FIXED_MODEL = Model(litellm_id="openai/gpt-4o-mini", litellm_params={"mock_response": "fixed"})
+FIXED_CHAT = LangChainModel(FIXED_MODEL)
+
+
+def build_fixed_then_turn_model(llm: BaseChatModel) -> Graph:
+    """Build two nodes: a fixed chat model drafts, then the chat model of the Turn answers."""
+
+    def draft(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [FIXED_CHAT.invoke(state["messages"])]}
+
+    async def answer(state: MessagesState) -> dict[str, list[Any]]:
+        ask = HumanMessage("Improve that answer.")
+        return {"messages": [await llm.ainvoke([*state["messages"], ask])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("draft", draft)
+    builder.add_node("answer", answer)
+    builder.add_edge(START, "draft")
+    builder.add_edge("draft", "answer")
+    builder.add_edge("answer", END)
+    return builder.compile()
+
+
+def _only_the_fixed_model(state: MessagesState) -> dict[str, list[Any]]:
+    return {"messages": [FIXED_CHAT.invoke(state["messages"])]}
+
+
+_STATIC_GRAPH = (
+    StateGraph(MessagesState)
+    .add_node("fixed", _only_the_fixed_model)
+    .add_edge(START, "fixed")
+    .add_edge("fixed", END)
+    .compile()
+)
+
+
+def build_static_graph(llm: BaseChatModel) -> Graph:
+    """Return a graph built once at module level; the chat model of the Turn is not used."""
+    return _STATIC_GRAPH
+
+
+def build_calls_from_its_own_thread(llm: BaseChatModel) -> Graph:
+    """Build one node that calls a chat model from a thread that it starts itself."""
+
+    def from_own_thread(state: MessagesState) -> dict[str, list[Any]]:
+        with ThreadPoolExecutor(1) as pool:
+            return {"messages": [pool.submit(FIXED_CHAT.invoke, state["messages"]).result()]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("from_own_thread", from_own_thread)
+    builder.add_edge(START, "from_own_thread")
+    builder.add_edge("from_own_thread", END)
+    return builder.compile()
+
+
+def build_calls_from_to_thread(llm: BaseChatModel) -> Graph:
+    """Build one node that calls a chat model through `asyncio.to_thread`."""
+
+    async def from_to_thread(state: MessagesState) -> dict[str, list[Any]]:
+        return {"messages": [await asyncio.to_thread(FIXED_CHAT.invoke, state["messages"])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("from_to_thread", from_to_thread)
+    builder.add_edge(START, "from_to_thread")
+    builder.add_edge("from_to_thread", END)
+    return builder.compile()
+
+
+# A tool made once, at module level, that the Agent is not given.
+STATIC_ADD = LangChainTool(PythonTool(function=tool_samples.add))
+
+
+def build_with_a_static_tool_and_the_tools_of_the_turn(
+    llm: BaseChatModel, tools: list[BaseTool]
+) -> Graph:
+    """Build the tool loop with the static tool and every tool of the Turn."""
+    return build_with_tools(llm, [STATIC_ADD, *tools])

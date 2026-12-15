@@ -90,7 +90,7 @@ async def test_model_calls_made_from_worker_threads_carry_the_turn_ids(
     scripted: Scripted, caplog: pytest.LogCaptureFixture
 ) -> None:
     server = scripted(text_reply("one", delay=0.1), text_reply("two", delay=0.1))
-    agent = make_agent(make_model(server), entrypoint=sample_graphs.build_parallel_sync)
+    agent = make_agent(make_model(server), function=sample_graphs.build_parallel_sync)
     session = await make_session(agent)
 
     await session.run_turn("go")

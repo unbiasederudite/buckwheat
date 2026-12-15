@@ -6,7 +6,7 @@ from pydantic_core import to_json
 
 from buckwheat.message import Message
 from buckwheat.model.completion_request import CompletionRequest
-from buckwheat.tools.base import Tool
+from buckwheat.model.tool_definition import ToolDefinition
 
 
 def build_litellm_request(request: CompletionRequest) -> dict[str, Any]:
@@ -82,6 +82,6 @@ def _join_messages(first: dict[str, Any], second: dict[str, Any]) -> dict[str, A
     return joined
 
 
-def _to_litellm_tool(tool: Tool) -> dict[str, Any]:
+def _to_litellm_tool(tool: ToolDefinition) -> dict[str, Any]:
     function = {"name": tool.name, "description": tool.description, "parameters": tool.input_schema}
     return {"type": "function", "function": function}

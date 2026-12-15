@@ -3,11 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
 
 import sample_graphs
 import tool_samples
-from buckwheat.agents.langgraph import LangGraphAgent
 from buckwheat.exceptions import AgentFailedError
 from buckwheat.message import Message, TextPart, ToolCallPart, ToolResultPart
 from buckwheat.model import CompletionRunner, Model
@@ -15,7 +13,6 @@ from buckwheat.tools.base import Tool
 from buckwheat.tools.python import PythonTool
 from error_support import raises_because
 from fakes import (
-    SMALL,
     TimeoutRaisingTool,
     by_model,
     fake_litellm,
@@ -128,17 +125,14 @@ async def test_a_script_that_takes_only_the_chat_model_still_runs_with_tools_giv
     )
 
 
-async def test_a_script_binding_a_tool_that_is_not_offered_fails_the_run(
+async def test_a_script_binding_a_plain_langchain_tool_fails_the_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    completion_runner = CompletionRunner()
     fake_litellm(monkeypatch)
-    agent = make_langgraph_agent(sample_graphs.build_with_unoffered_tool)
+    agent = make_langgraph_agent(sample_graphs.build_with_a_plain_langchain_tool)
 
-    with raises_because(
-        AgentFailedError, "Cannot call the chat model: unknown tool 'script_only_tool'"
-    ):
-        await agent.run(completion_runner, MODEL, [USER], tools())
+    with raises_because(AgentFailedError, "Cannot bind tools: only a LangChainTool"):
+        await agent.run(CompletionRunner(), MODEL, [USER], tools())
 
 
 async def test_tool_messages_in_the_input_reach_the_graph_as_langchain_tool_messages(
@@ -210,33 +204,14 @@ async def test_tools_go_only_to_a_parameter_named_tools(monkeypatch: pytest.Monk
     assert response_messages[0].text == "hello"
 
 
-RESERVED_NAMES = ["config", "run_manager", "runtime", "self"]
+async def test_a_tool_made_in_the_script_is_offered_and_run_next_to_the_tools_of_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = fake_litellm(monkeypatch, asks_for_add(), litellm_response("The sum is 5."))
+    agent = make_langgraph_agent(sample_graphs.build_with_a_static_tool_and_the_tools_of_the_turn)
+    turn_tool = PythonTool(function=tool_samples.greet, name="hello")
 
+    response_messages = await agent.run(CompletionRunner(), MODEL, [USER], {"hello": turn_tool})
 
-def reserved_tool(name: str) -> Tool:
-    return PythonTool(function=getattr(tool_samples, f"takes_{name}"))
-
-
-@pytest.mark.parametrize("name", RESERVED_NAMES)
-def test_an_agent_is_refused_a_tool_with_a_parameter_the_framework_keeps(name: str) -> None:
-    message = f"Invalid 'tools': parameter '{name}' of tool 'takes_{name}' has a reserved name"
-
-    with pytest.raises(ValidationError, match=message):
-        LangGraphAgent(
-            instructions="Be brief.",
-            name="helper",
-            model=SMALL,
-            entrypoint=sample_graphs.build_with_tools,
-            tools=[reserved_tool(name)],
-        )
-
-
-@pytest.mark.parametrize("name", RESERVED_NAMES)
-async def test_a_run_refuses_a_tool_with_a_parameter_the_framework_keeps(name: str) -> None:
-    tool = reserved_tool(name)
-    message = f"Cannot run agent: parameter '{name}' of tool 'takes_{name}' has a reserved name"
-
-    with pytest.raises(AgentFailedError, match=message):
-        await make_langgraph_agent(sample_graphs.build_with_tools).run(
-            CompletionRunner(), MODEL, [USER], {tool.name: tool}
-        )
+    assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["add", "hello"]
+    assert response_messages[1].parts == [ToolResultPart(tool_call_id="c1", text="5")]

@@ -1,1 +1,1 @@
-"""The quick start example: a LangGraph Agent with one Tool."""
+"""The quick start: two Agents that share one conversation and one Tool."""

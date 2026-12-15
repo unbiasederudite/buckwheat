@@ -1,5 +1,7 @@
 """A custom SessionStore that keeps Sessions in dictionaries."""
 
+# Use it: `Harness(DictSessionStore())`
+
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -52,6 +54,7 @@ class DictSessionStore(SessionStore):
     @override
     async def get_conversation(self, session_id: str) -> Conversation:
         self._check(session_id)
+        # A copy, so a caller cannot change what is stored.
         return self._conversations[session_id].model_copy(deep=True)
 
     @override
@@ -59,6 +62,7 @@ class DictSessionStore(SessionStore):
         self._check(session_id)
         self._conversations[session_id] = conversation.model_copy(deep=True)
 
+    # Only one Turn at a time may run in a Session.
     @override
     def claim_session(self, session_id: str) -> AbstractAsyncContextManager[None]:
         @asynccontextmanager

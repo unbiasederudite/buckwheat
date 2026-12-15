@@ -1,4 +1,6 @@
-"""The function of the quick start's Tool: a plain Python function."""
+"""The function of the quick start's Tool."""
+
+# The model sees a function's name, type hints and the first paragraph of its docstring.
 
 from datetime import datetime
 from zoneinfo import ZoneInfo

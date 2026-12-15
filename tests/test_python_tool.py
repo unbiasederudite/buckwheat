@@ -1,5 +1,6 @@
 """Tests of `PythonTool`."""
 
+import functools
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -181,7 +182,14 @@ async def test_a_sync_function_runs_in_a_worker_thread_not_in_the_event_loop() -
         (tool_samples.SomeClass, r"Invalid 'function': .* must be a function"),
         (tool_samples.callable_object, r"Invalid 'function': .* must be a function"),
         (tool_samples.partial_function, r"Invalid 'function': .* must be a function"),
+        (tool_samples.decorated_generator, r"Invalid 'function': .* cannot be a generator"),
+        (
+            tool_samples.self_name,
+            r"parameter 'self' of 'tool_samples.self_name' has a reserved name",
+        ),
         (tool_samples.no_docstring, r"Invalid 'function': .* has no docstring"),
+        (tool_samples.generator, r"Invalid 'function': .* cannot be a generator"),
+        (tool_samples.async_generator, r"Invalid 'function': .* cannot be a generator"),
     ],
 )
 def test_a_function_that_cannot_be_a_tool_is_rejected_at_creation(
@@ -194,6 +202,24 @@ def test_a_function_that_cannot_be_a_tool_is_rejected_at_creation(
 def test_a_callable_object_cannot_be_a_tool_without_a_name() -> None:
     with pytest.raises(ValidationError, match=r"name\n"):
         PythonTool(function=tool_samples.callable_object)
+
+
+@pytest.mark.parametrize(
+    ("function", "shown"),
+    [
+        (functools.partial(tool_samples.greet, greeting="sk-NOT-TO-BE-SHOWN"), "functools.partial"),
+        (tool_samples.Client(token="sk-NOT-TO-BE-SHOWN"), "tool_samples.Client"),  # noqa: S106
+    ],
+    ids=["partial", "callable object"],
+)
+def test_a_rejected_function_without_a_name_is_shown_by_its_type_not_its_values(
+    function: Callable[..., Any], shown: str
+) -> None:
+    with pytest.raises(ValidationError) as raised:
+        PythonTool(function=function, name="x")
+
+    assert f"Invalid 'function': '{shown}' must be a function" in str(raised.value)
+    assert "NOT-TO-BE-SHOWN" not in str(raised.value)
 
 
 def timed_tool(name: str, timeout: float | None) -> Tool:

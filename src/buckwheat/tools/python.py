@@ -18,7 +18,7 @@ from pydantic_core import to_json
 
 from buckwheat.exceptions import ToolFailedError
 from buckwheat.strict import StrictModel
-from buckwheat.tools.base import Tool
+from buckwheat.tools.base import NAME_PATTERN, Tool
 
 
 class PythonTool(Tool):
@@ -27,7 +27,7 @@ class PythonTool(Tool):
     function: Callable[..., Any]
     """The function the Tool runs."""
 
-    name: str = Field(default="", min_length=1, validate_default=True)
+    name: str = Field(default="", min_length=1, pattern=NAME_PATTERN, validate_default=True)
     """The name a model calls the Tool by; the name of the function if not set."""
 
     @model_validator(mode="before")
@@ -92,13 +92,17 @@ class PythonTool(Tool):
 
     @property
     def _function_name(self) -> str:
-        # Where the function lives, for messages.
-        module = getattr(self.function, "__module__", type(self.function).__module__)
-        return f"{module}.{getattr(self.function, '__qualname__', repr(self.function))}"
+        # For messages. Never the repr of the function, which can show the values it holds.
+        named = self.function if hasattr(self.function, "__qualname__") else type(self.function)
+        return f"{named.__module__}.{named.__qualname__}"
 
-    def _check_is_function(self) -> None:
+    def _check_function_kind(self) -> None:
         if not inspect.isroutine(self.function):
             msg = f"Invalid 'function': {self._function_name!r} must be a function"
+            raise ValueError(msg)
+        unwrapped = inspect.unwrap(self.function)  # A decorator can hide a generator.
+        if inspect.isgeneratorfunction(unwrapped) or inspect.isasyncgenfunction(unwrapped):
+            msg = f"Invalid 'function': {self._function_name!r} cannot be a generator"
             raise ValueError(msg)
 
     def _build_schema(self) -> dict[str, Any]:
@@ -109,7 +113,7 @@ class PythonTool(Tool):
             raise ValueError(msg) from error
 
     def _build_arguments_model(self) -> type[BaseModel]:
-        self._check_is_function()
+        self._check_function_kind()
         function = self.function
         try:
             type_hints = get_type_hints(function, include_extras=True)
@@ -128,7 +132,12 @@ class PythonTool(Tool):
                     f"{self._function_name!r} must be a named parameter"
                 )
                 raise ValueError(msg)
-            if parameter_name.startswith("_") or hasattr(StrictModel, parameter_name):
+            # `self` is taken by the method that runs a LangChain tool.
+            if (
+                parameter_name.startswith("_")
+                or parameter_name == "self"
+                or hasattr(StrictModel, parameter_name)
+            ):
                 msg = (
                     f"Invalid 'function': parameter {parameter_name!r} of "
                     f"{self._function_name!r} has a reserved name"

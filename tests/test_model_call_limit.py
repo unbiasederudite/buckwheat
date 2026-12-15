@@ -62,7 +62,7 @@ async def test_parallel_nodes_that_call_at_the_same_moment_can_pass_the_limit_by
     """Documented limit: calls are counted when they finish, so two that start together both run."""
     provider = scripted(text_reply("one", hold=True), text_reply("two", hold=True))
     agent = make_agent(
-        make_model(provider), entrypoint=sample_graphs.build_parallel_sync, max_model_calls=1
+        make_model(provider), function=sample_graphs.build_parallel_sync, max_model_calls=1
     )
     session = await make_session(agent)
 

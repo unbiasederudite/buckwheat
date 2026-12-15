@@ -1,11 +1,12 @@
 """Functions used as Python tools by the tests."""
 
 import asyncio
+import dataclasses
 import datetime
 import functools
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, Field
@@ -156,6 +157,38 @@ callable_object = CallableObject()
 partial_function = functools.partial(add, 1)
 
 
+def generator() -> Iterator[int]:
+    """A generator."""
+    yield 1
+
+
+async def async_generator() -> AsyncIterator[int]:
+    """An async generator."""
+    yield 1
+
+
+@dataclasses.dataclass
+class Client:
+    """A callable object whose repr shows its field."""
+
+    token: str
+
+    def __call__(self) -> str:
+        """Call the client."""
+        return "called"
+
+
+@_decorated
+def decorated_generator() -> Iterator[int]:
+    """A generator behind a decorator."""
+    yield 1
+
+
+def self_name(self: str) -> str:
+    """Take a parameter named like the object of a method."""
+    return self
+
+
 def no_docstring(a: int) -> int:
     return a
 
@@ -202,23 +235,3 @@ def _crash(value: str) -> str:
 def picky(name: Annotated[str, AfterValidator(_crash)]) -> str:
     """Take a name whose check crashes."""
     return name
-
-
-def takes_config(config: str) -> str:
-    """Take a parameter whose name an agent framework keeps for itself."""
-    return config
-
-
-def takes_run_manager(run_manager: str) -> str:
-    """Take a parameter whose name an agent framework keeps for itself."""
-    return run_manager
-
-
-def takes_runtime(runtime: str) -> str:
-    """Take a parameter whose name an agent framework keeps for itself."""
-    return runtime
-
-
-def takes_self(self: str) -> str:
-    """Take a parameter whose name an agent framework keeps for itself."""
-    return self

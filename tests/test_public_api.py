@@ -51,6 +51,7 @@ PUBLIC_NAMES = {
     "CompletionRunner",
     "Plugin",
     "Tool",
+    "ToolDefinition",
 }
 MODULES = [info.name for info in pkgutil.walk_packages(buckwheat.__path__, "buckwheat.")]
 

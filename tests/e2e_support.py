@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-import examples.quick_start.agent
+import examples.quick_start.graph
 
 import sample_graphs
 from buckwheat.agents.langgraph import LangGraphAgent
@@ -16,7 +16,7 @@ from scripted_provider import Reply, ScriptedProvider
 
 Scripted = Callable[..., ScriptedProvider]  # The `scripted` fixture.
 Serve = Callable[[Callable[[dict[str, Any]], Reply]], ScriptedProvider]  # The `serve` fixture.
-TOOL_LOOP = examples.quick_start.agent.build_graph
+TOOL_LOOP = examples.quick_start.graph.build_graph
 SINGLE = sample_graphs.build_single
 
 
@@ -42,7 +42,7 @@ def make_model(
 def make_agent(
     model: Model,
     tools: list[Tool] | None = None,
-    entrypoint: Callable[..., Any] | None = None,
+    function: Callable[..., Any] | None = None,
     **fields: Any,
 ) -> LangGraphAgent:
     """Make a LangGraph Agent; it runs the tool loop if it has Tools, a single reply if not."""
@@ -52,7 +52,7 @@ def make_agent(
             "instructions": "Answer briefly.",
             "model": model,
             "tools": tools or [],
-            "entrypoint": entrypoint or (TOOL_LOOP if tools else SINGLE),
+            "function": function or (TOOL_LOOP if tools else SINGLE),
             **fields,
         }
     )

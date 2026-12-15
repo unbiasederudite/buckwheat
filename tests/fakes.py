@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, override
@@ -13,6 +14,10 @@ from pydantic import ConfigDict, Field
 
 import tool_samples
 from buckwheat.agents.base import Agent
+from buckwheat.agents.langchain_adapter.turn_completion_context import (
+    TurnCompletionContext,
+    bind_turn_completion_context,
+)
 from buckwheat.compactors.base import Compactor
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.harness import Harness
@@ -513,3 +518,10 @@ def fake_litellm(
 def python_tool(name: str, **fields: Any) -> Tool:
     """Make a `PythonTool` that runs a function of `tool_samples`."""
     return PythonTool(function=getattr(tool_samples, name), **fields)
+
+
+@contextmanager
+def in_turn(completion_runner: CompletionRunner, instructions: str = "Be brief.") -> Iterator[None]:
+    """Make the calls of a chat model within the block belong to a Turn with this runner."""
+    with bind_turn_completion_context(TurnCompletionContext(completion_runner, instructions)):
+        yield

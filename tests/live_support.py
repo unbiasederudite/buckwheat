@@ -20,10 +20,13 @@ LIVE = [
     ),
 ]
 PARAMS = {"temperature": 0, "max_tokens": 150}
-SMALL = Model(litellm_id="openai/gpt-4o-mini", litellm_params={"timeout": 30, "num_retries": 1})
+SMALL = Model(
+    litellm_id="openai/gpt-6-luna",
+    litellm_params={"timeout": 30, "num_retries": 1, "reasoning_effort": "none"},
+)
 BAD_KEY = Model(
-    litellm_id="openai/gpt-4o-mini",
-    litellm_params={"api_key": "sk-not-a-real-key", "num_retries": 0},
+    litellm_id="openai/gpt-6-luna",
+    litellm_params={"api_key": "sk-not-a-real-key", "num_retries": 0, "reasoning_effort": "none"},
 )
 
 

@@ -1,5 +1,7 @@
 """A custom Agent that runs the tool loop itself, written with only the public imports."""
 
+# Use it: `ToolLoopAgent(name="helper", instructions="Be brief.", model=model)`
+
 from collections.abc import Mapping
 from typing import override
 
@@ -28,8 +30,11 @@ class ToolLoopAgent(Agent):
         messages: list[Message],
         tools: Mapping[str, Tool],
     ) -> list[Message]:
+        # The response: what this Turn says.
         added: list[Message] = []
+        # `max_model_calls` of the Agent ends a loop that never answers.
         while True:
+            # Always call through the runner: it counts, limits and records the call.
             completion = await completion_runner.arun(
                 CompletionRequest(model, self.instructions, messages + added, tools)
             )
@@ -44,15 +49,12 @@ class ToolLoopAgent(Agent):
             added.append(Message(role="tool", parts=results))
 
     async def _run_tool(self, call: ToolCallPart, tools: Mapping[str, Tool]) -> ToolResultPart:
-        # The model reads an error as the call's result, and can try again or answer.
+        # An error is a result too: the model reads it and can try again or answer.
         if call.tool_name not in tools:
-            text, is_error = f"Unknown tool {call.tool_name!r}", True
-        else:
-            try:
-                text, is_error = (
-                    await tools[call.tool_name].call(call.arguments),
-                    False,
-                )
-            except ToolFailedError as error:
-                text, is_error = str(error), True
-        return ToolResultPart(tool_call_id=call.tool_call_id, text=text, is_error=is_error)
+            text = f"Unknown tool {call.tool_name!r}"
+            return ToolResultPart(tool_call_id=call.tool_call_id, text=text, is_error=True)
+        try:
+            text = await tools[call.tool_name].call(call.arguments)
+        except ToolFailedError as error:
+            return ToolResultPart(tool_call_id=call.tool_call_id, text=str(error), is_error=True)
+        return ToolResultPart(tool_call_id=call.tool_call_id, text=text, is_error=False)

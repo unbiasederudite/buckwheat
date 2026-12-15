@@ -21,7 +21,7 @@ class Agent(Plugin):
     name: str = Field(min_length=1)
     """The name of the Agent."""
 
-    instructions: str
+    instructions: str = Field(min_length=1)
     """What the Agent is told to do."""
 
     model: Model
