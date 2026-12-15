@@ -21,6 +21,7 @@ Implement `_run`. Example: `ToolLoopAgent`.
 - An Agent has a `name`, a default `model` and default `tools`; they are objects, not names.
 - Use the `model` and `tools` you receive, not `self.model` and `self.tools`: those are only the defaults, and the `model` you receive is the Turn's Model with the `model_params` of the Agent and of the Turn already added.
 - Make every model call through the `completion_runner` you receive, with the `model` you receive: `await completion_runner.arun(CompletionRequest(model, ...))`. It returns a `Completion` with the reply as `message` and the recorded `call`.
+- A `CompletionRequest`'s `tools` are `ToolDefinition`s: pass the Tools you received, or anything with a `name`, `description` and `input_schema`.
 - The runner records the call's tokens and cost and applies `max_model_calls`. Calls made another way are not supported.
 - Run the tool calls yourself. Return a failed call, or a call to a Tool that wasn't offered, as a tool result with `is_error=True`: an error you don't catch fails the Turn. An error that isn't one of this package's is wrapped as `AgentFailedError`, so you don't need to wrap it.
 - Return at least one Message: a Turn without any counts as failed, so returning none is an error.
@@ -32,11 +33,11 @@ Implement `_run`. Example: `ToolLoopAgent`.
 
 Implement `description`, `input_schema` and `_call`. Example: `ShoutTool`.
 
-- A Tool has a `name`, which a model calls it by.
+- A Tool has a `name`, which a model calls it by ([its rule](usage.md#settings-worth-knowing)).
 - Validate the arguments in `_call`: a model can send anything. A Pydantic model can give both the `input_schema` and the check, as `ShoutTool` does.
 - Raise `ToolFailedError` when the call fails. The model sees its message, so put no secrets in it.
 - Don't override `call`: it applies the Tool's limits.
-- Don't name a property of the `input_schema` `config`, `run_manager`, `runtime` or `self`: a LangGraph Agent refuses a Tool that has one.
+- Don't name a property of the `input_schema` `config`, `run_manager` or `self`: LangChain keeps them, so a LangChain or LangGraph Agent's Tool would not get the value.
 
 ## SessionStore
 

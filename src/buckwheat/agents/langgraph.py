@@ -1,178 +1,45 @@
-"""The Agent that runs a LangGraph graph, and the chat model it gives the graph."""
+"""The Agent that runs a LangGraph graph."""
 
 import inspect
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from typing import Any, override
-from uuid import uuid4
 
-from langchain_core.caches import BaseCache
-from langchain_core.callbacks import (
-    AsyncCallbackManagerForLLMRun,
-    CallbackManagerForLLMRun,
-)
-from langchain_core.language_models import LanguageModelInput
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import (
-    AIMessage,
-    AnyMessage,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
-from langchain_core.messages.tool import ToolCall
-from langchain_core.outputs import ChatGeneration, ChatResult
-from langchain_core.runnables import Runnable
-from langchain_core.tools import BaseTool, StructuredTool, ToolException
-from langchain_core.utils.function_calling import convert_to_openai_tool
-from langgraph.graph import MessagesState
-from langgraph.graph.state import CompiledStateGraph
-from pydantic import ConfigDict, Field
+from langgraph.graph.state import CompiledStateGraph, StateGraph
 
 from buckwheat.agents.base import Agent
-from buckwheat.exceptions import (
-    AgentError,
-    AgentFailedError,
-    ToolFailedError,
-)
-from buckwheat.message import Message, MessagePart, TextPart, ToolCallPart, ToolResultPart
-from buckwheat.model import CompletionRequest, CompletionRunner, Model
+from buckwheat.agents.langchain_adapter.graph_run import run_graph
+from buckwheat.agents.langchain_adapter.langchain_model import LangChainModel
+from buckwheat.agents.langchain_adapter.langchain_tool import LangChainTool
+from buckwheat.exceptions import AgentError, AgentFailedError
+from buckwheat.message import Message
+from buckwheat.model import CompletionRunner, Model
 from buckwheat.tools.base import Tool
 
-# LangChain keeps these for itself: a tool may never get their values.
-_RESERVED_NAMES = frozenset({"config", "run_manager", "runtime", "self"})
-
-
-class ModelChat(BaseChatModel):
-    """A LangChain chat model that calls a Model through a CompletionRunner."""
-
-    model_config = ConfigDict(
-        extra="forbid", hide_input_in_errors=True, arbitrary_types_allowed=True
-    )
-
-    completion_runner: CompletionRunner
-    """What calls a Model and records each call."""
-
-    model: Model
-    """The Model to call."""
-
-    instructions: str
-    """The instructions added to every call."""
-
-    tools: dict[str, Tool] = Field(default_factory=dict)
-    """The Tools that may be bound, by name."""
-
-    # LangChain's global cache would answer from another Model's reply and skip the ledger.
-    cache: BaseCache | bool | None = Field(default=False, exclude=True)
-    """The LangChain cache setting; off if not set."""
-
-    @property
-    @override
-    def _llm_type(self) -> str:
-        return "agent-model"
-
-    @override
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: CallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        model, tools = self._prepare(stop, kwargs)
-        instructions, reply_to = self._split(messages)
-        completion = self.completion_runner.run(
-            CompletionRequest(model, instructions, reply_to, tools)
-        )
-        return _to_result(completion.message)
-
-    @override
-    async def _agenerate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: AsyncCallbackManagerForLLMRun | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        model, tools = self._prepare(stop, kwargs)
-        instructions, reply_to = self._split(messages)
-        completion = await self.completion_runner.arun(
-            CompletionRequest(model, instructions, reply_to, tools)
-        )
-        return _to_result(completion.message)
-
-    @override
-    def bind_tools(
-        self,
-        tools: Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool],
-        *,
-        tool_choice: str | None = None,
-        **kwargs: Any,
-    ) -> Runnable[LanguageModelInput, AIMessage]:
-        """Offer tools to the Model on every call.
-
-        Args:
-            tools: The tools to offer, each named like one of `self.tools`.
-            tool_choice: Not supported; a call made with it fails.
-            **kwargs: Not supported; a call made with them fails.
-
-        Returns:
-            The chat model with the tools bound.
-        """
-        if tool_choice is not None:
-            kwargs["tool_choice"] = tool_choice
-        return self.bind(tools=[convert_to_openai_tool(tool) for tool in tools], **kwargs)
-
-    def _prepare(
-        self, stop: list[str] | None, kwargs: dict[str, Any]
-    ) -> tuple[Model, dict[str, Tool]]:
-        bound = kwargs.pop("tools", [])
-        tools: dict[str, Tool] = {}
-        for bound_tool in bound:
-            tool_name = bound_tool["function"]["name"]
-            if tool_name not in self.tools:
-                msg = f"Cannot call the chat model: unknown tool {tool_name!r}"
-                raise AgentFailedError(msg)
-            tools[tool_name] = self.tools[tool_name]
-        if kwargs:
-            argument_names = ", ".join(sorted(kwargs))
-            msg = f"Cannot call the chat model: unsupported arguments ({argument_names})"
-            raise AgentFailedError(msg)
-        return (self.model.with_params({"stop": stop}) if stop else self.model), tools
-
-    def _split(self, messages: list[BaseMessage]) -> tuple[str, list[Message]]:
-        system = [message.text for message in messages if isinstance(message, SystemMessage)]
-        reply_to = [
-            _from_langchain(message)
-            for message in messages
-            if not isinstance(message, SystemMessage)
-        ]
-        return " ".join([self.instructions, *system]), reply_to
+__all__ = ["LangChainModel", "LangChainTool", "LangGraphAgent"]
 
 
 class LangGraphAgent(Agent):
     """An Agent that runs a LangGraph graph."""
 
-    entrypoint: Callable[..., Any]
+    function: Callable[..., Any]
     """The function that builds the graph."""
 
     @override
     def check_setup(self) -> None:
-        """Check that the entrypoint and the Tools can be used.
+        """Check that the function can be used.
 
         Raises:
-            ValueError: If the entrypoint cannot be used, or a Tool has a reserved parameter name.
+            ValueError: If the function cannot be used.
         """
-        if (problem := _find_reserved_parameter(self.tools)) is not None:
-            msg = f"Invalid 'tools': {problem}"
-            raise ValueError(msg)
-        build_graph = self.entrypoint
+        build_graph = self.function
         try:
             arguments = {"tools": None} if _takes_tools(build_graph) else {}
             inspect.signature(build_graph).bind(None, **arguments)
         except (TypeError, ValueError) as error:
-            name = getattr(build_graph, "__qualname__", repr(build_graph))
-            msg = f"Invalid 'entrypoint': '{build_graph.__module__}.{name}' cannot be called"
+            # Never its repr, which can show the values it holds.
+            named = build_graph if hasattr(build_graph, "__qualname__") else type(build_graph)
+            function_name = f"{named.__module__}.{named.__qualname__}"
+            msg = f"Invalid 'function': {function_name!r} cannot be called"
             raise ValueError(msg) from error
 
     @override
@@ -183,132 +50,30 @@ class LangGraphAgent(Agent):
         messages: list[Message],
         tools: Mapping[str, Tool],
     ) -> list[Message]:
-        if (problem := _find_reserved_parameter(tools.values())) is not None:
-            msg = f"Cannot run agent: {problem}"
-            raise AgentFailedError(msg)
-        chat = ModelChat(
-            completion_runner=completion_runner,
-            model=model,
-            instructions=self.instructions,
-            tools=dict(tools),
-        )
-        build_graph = self.entrypoint
+        graph = self._build_graph(LangChainModel(model), tools)
+        return await run_graph(graph, messages, completion_runner, self.instructions)
+
+    def _build_graph(
+        self, llm: LangChainModel, tools: Mapping[str, Tool]
+    ) -> CompiledStateGraph[Any]:
+        build_graph = self.function
         try:
             if _takes_tools(build_graph):
-                graph = build_graph(
-                    chat, tools=[_to_langchain_tool(tool) for tool in tools.values()]
-                )
+                graph = build_graph(llm, tools=[LangChainTool(tool) for tool in tools.values()])
             else:
-                graph = build_graph(chat)
+                graph = build_graph(llm)
         except AgentError:
             raise
         except Exception as error:
-            msg = "Cannot run entrypoint"
+            msg = "Cannot build graph"
             raise AgentFailedError(msg) from error
         if not isinstance(graph, CompiledStateGraph):
-            msg = f"Cannot run entrypoint: it returned {type(graph).__name__}, not a compiled graph"
+            msg = f"Cannot build graph: it returned {type(graph).__name__}, not a compiled graph"
+            if isinstance(graph, StateGraph):
+                msg += "; call its compile() method"
             raise AgentFailedError(msg)
-        input_messages = [item for message in messages for item in _to_langchain_messages(message)]
-        input_ids = {message.id for message in input_messages}
-        try:
-            state = await graph.ainvoke(MessagesState(messages=input_messages))
-        except AgentError:
-            raise
-        except Exception as error:
-            msg = "Cannot run graph"
-            raise AgentFailedError(msg) from error
-        if "messages" not in state:
-            msg = "Cannot run graph: its output has no 'messages' list"
-            raise AgentFailedError(msg)
-        added = _added(state, input_ids)
-        if not any(isinstance(message, AIMessage) for message in added):
-            msg = "Cannot run graph: it added no AI message"
-            raise AgentFailedError(msg)
-        return [_from_langchain(message) for message in added]
-
-
-def _find_reserved_parameter(tools: Iterable[Tool]) -> str | None:
-    for tool in tools:
-        for parameter_name in tool.input_schema.get("properties", {}):
-            if parameter_name in _RESERVED_NAMES:
-                return f"parameter {parameter_name!r} of tool {tool.name!r} has a reserved name"
-    return None
+        return graph
 
 
 def _takes_tools(build_graph: Callable[..., Any]) -> bool:
     return "tools" in inspect.signature(build_graph).parameters
-
-
-def _to_result(message: Message) -> ChatResult:
-    ai_message = AIMessage(content=message.text, tool_calls=_tool_calls(message), id=message.id)
-    return ChatResult(generations=[ChatGeneration(message=ai_message)])
-
-
-def _added(state: dict[str, Any], input_ids: set[str | None]) -> list[AIMessage | ToolMessage]:
-    return [
-        message
-        for message in state["messages"]
-        if message.id not in input_ids and isinstance(message, AIMessage | ToolMessage)
-    ]
-
-
-def _to_langchain_tool(tool: Tool) -> StructuredTool:
-    async def run(**arguments: Any) -> str:
-        try:
-            return await tool.call(arguments)
-        except ToolFailedError as error:
-            raise ToolException(str(error)) from error
-
-    return StructuredTool(
-        name=tool.name,
-        description=tool.description,
-        args_schema=tool.input_schema,
-        coroutine=run,
-        handle_tool_error=True,
-    )
-
-
-def _tool_calls(message: Message) -> list[ToolCall]:
-    return [
-        ToolCall(name=part.tool_name, args=part.arguments, id=part.tool_call_id, type="tool_call")
-        for part in message.parts
-        if part.type == "tool_call"
-    ]
-
-
-def _to_langchain_messages(message: Message) -> list[AnyMessage]:
-    if message.role == "tool":
-        return [
-            ToolMessage(
-                content=part.text,
-                tool_call_id=part.tool_call_id,
-                status="error" if part.is_error else "success",
-                id=str(uuid4()),
-            )
-            for part in message.parts
-            if part.type == "tool_result"
-        ]
-    message_id = str(uuid4())
-    if message.role == "assistant":
-        return [AIMessage(content=message.text, tool_calls=_tool_calls(message), id=message_id)]
-    return [HumanMessage(content=message.text, id=message_id)]
-
-
-def _from_langchain(message: BaseMessage) -> Message:
-    if isinstance(message, ToolMessage):
-        result = ToolResultPart(
-            tool_call_id=message.tool_call_id,
-            text=message.text,
-            is_error=message.status == "error",
-        )
-        return Message(role="tool", parts=[result])
-    if not isinstance(message, AIMessage):
-        return Message(role="user", parts=[TextPart(text=message.text)])
-    calls: list[MessagePart] = [
-        ToolCallPart(tool_call_id=call["id"] or "", tool_name=call["name"], arguments=call["args"])
-        for call in message.tool_calls
-    ]
-    parts: list[MessagePart] = [TextPart(text=message.text)] if message.text or not calls else []
-    # A graph whose state doesn't add ids can return a message without one.
-    message_id = message.id or uuid4().hex
-    return Message(id=message_id, role="assistant", parts=[*parts, *calls])

@@ -6,13 +6,14 @@ How to use the library once it's set up. To set it up, follow the [quick start](
 
 - `await harness.create_session()` creates a Session, and `await harness.get_session(session_id)` gets an existing one. A Session's id is `session.id`. `await harness.delete_session(session_id)` deletes it with its conversation, and raises `SessionBusyError` while it is running a Turn.
 - `await session.run_turn(agent, prompt)` runs one Turn with the Agent, and returns a `Turn`. Its `response_messages` hold the reply; the last one's `text` is the answer.
+- A Message has `parts`: `TextPart`, `ToolCallPart` or `ToolResultPart` (with `is_error` for a failed call). [`examples/show.py`](../examples/show.py) prints a whole Turn.
 - A Session doesn't have an Agent: you say which one runs each Turn. Each Turn records the Agent's name in `turn.agent_name`, and nothing stops you from using another Agent in the same Session.
 - To use another Model or other Tools for one Turn, pass a `Model` as `model` or a list of `Tool`s as `tools` to `run_turn`. An empty list means no Tools. To change model settings for one Turn, pass `model_params`, such as `model_params={"temperature": 0}`: they override the Model's and the Agent's settings, only for the keys you name.
 - `await session.get_messages()` returns what was said: the Messages of the Turns, without failed ones. After a compaction, only the kept and later Turns are there.
 
 ## Setting up in code
 
-Create the objects: an Agent holds its `Model` and `Tools`, the `Harness` takes a SessionStore, and `run_turn` takes the Agent. The library reads no configuration file: keep your own settings wherever you like and build the objects from them ([why](adr/0007-no-configuration-in-the-library.md)). A plugin checks its settings when you create it, and a wrong one raises Pydantic's `ValidationError`. The [quick start](../examples/quick_start/main.py) builds its Agent this way.
+Create the objects: an Agent holds its `Model` and `Tools`, the `Harness` takes a SessionStore, and `run_turn` takes the Agent. The library reads no configuration file: keep your own settings wherever you like and build the objects from them ([why](adr/0007-no-configuration-in-the-library.md)). A plugin checks its settings when you create it, and a wrong one raises Pydantic's `ValidationError`. The [quick start](../examples/quick_start/main.py) builds its Agents this way.
 
 ```python
 from buckwheat import Harness, Model
@@ -23,21 +24,22 @@ from buckwheat.tools.python import PythonTool
 agent = LangGraphAgent(
     name="simple_agent",
     instructions="You are a helpful assistant.",
-    model=Model(litellm_id="openai/gpt-4o-mini"),
+    model=Model(litellm_id="openai/gpt-6-luna", litellm_params={"reasoning_effort": "none"}),
     tools=[PythonTool(function=current_time)],
-    entrypoint=build_graph,
+    function=build_graph,
 )
 harness = Harness(InMemorySessionStore())
 session = await harness.create_session()
 ```
 
-`current_time` and `build_graph` are in the quick start's [`tool.py`](../examples/quick_start/tool.py) and [`agent.py`](../examples/quick_start/agent.py).
+`current_time` and `build_graph` are in the quick start's [`tools.py`](../examples/quick_start/tools.py) and [`graph.py`](../examples/quick_start/graph.py).
 
 ## Settings worth knowing
 
 - **API keys** go in environment variables, such as `OPENAI_API_KEY`, set before the process starts. [LiteLLM's provider pages](https://docs.litellm.ai/docs/providers) list each provider's variables and model ids. The library doesn't load `.env` files, but LiteLLM may; set `LITELLM_MODE=PRODUCTION` to stop it.
 - **`Model.litellm_params`** go to LiteLLM unchecked, for example `timeout` or `api_base`. The `model_params` of an Agent, of a Turn and of a Compactor override them, key by key. Put settings that belong to one provider, such as `api_base`, in `litellm_params`, not in an Agent's `model_params`, which also apply to a Model given to `run_turn`.
 - Set a `timeout` in `litellm_params`: LiteLLM's default is 600 seconds.
+- For OpenAI's `gpt-5.4` and newer, set `reasoning_effort="none"` in `litellm_params` to use Tools or `temperature`. Without it, some of these models fail a call that has Tools with `No module named 'mcp'`.
 - For custom prices, set both `input_cost_per_token` and `output_cost_per_token` in `litellm_params`. They aren't validated, and Models with the same `litellm_id` share them.
 - **`context_window`** is the most input tokens a Model accepts; LiteLLM's figure is used if it isn't set. `SummarizeCompactor` needs the window of every Model that runs Turns, so set it if LiteLLM doesn't know it.
 - **`max_model_calls`**: set it when the Agent has Tools, because a model may keep retrying a failing Tool. A Compactor's calls don't count. It counts the calls that got a response, so calls made at the same time can go over it by a few.
@@ -48,15 +50,16 @@ A `PythonTool` function can be sync or `async`, and needs:
 
 - to be a function or method, not a class or another callable object
 - only parameters that can be passed by name: no `*args`, `**kwargs` or positional-only ones
+- one result: not a generator
 - a docstring, whose first paragraph the model sees
 - JSON-compatible type hints on all parameters (`Annotated[str, Field(description="...")]` adds a description)
-- no parameter names that start with `_` or that Pydantic models use (such as `schema` or `json`), and none of `config`, `run_manager`, `runtime` and `self`, which LangChain or LangGraph may keep for themselves
+- no parameter named `self`, starting with `_` or used by Pydantic models (such as `schema` or `json`), and none of `config` and `run_manager`, which LangChain keeps for itself: a LangChain or LangGraph Agent would not pass the value on
 
-A result that isn't a string is sent to the model as JSON. Its name is the function's name unless you set `name`.
+A result that isn't a string is sent to the model as JSON. Its name is the function's name unless you set `name`. A Tool's name is at most 64 letters, digits, `_` and `-`.
 
 ## Tokens and cost
 
-- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that responded, without the provider, such as `gpt-4o-mini-2024-07-18`.
+- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that responded, without the provider, such as `gpt-6-luna`.
 - `output_tokens` is what the model wrote, without `reasoning_tokens`, what it used to think first. Providers bill both, so add them to compare with a bill.
 - `await session.get_spend()` adds up all the Session's Turns, including failed and compacted ones.
 - `cost_usd` is LiteLLM's estimate in US dollars, or `None` if any of the calls couldn't be priced.
@@ -78,14 +81,43 @@ Running and holding conversations can raise these errors. All of them are subcla
 - Errors of your SessionStore reach you unchanged, not as `TurnFailedError`.
 - An error's message never repeats its cause, so a secret in a provider's text can't reach the model or a log's message.
 
+## Using a LangChain Agent
+
+`LangChainAgent` runs LangChain's agent loop (`create_agent`): the model answers or asks for Tools, the Tools run, and so on until it answers. Install `buckwheat[langchain]`. You write no graph; the Agent's `instructions`, `model` and `tools` are all it needs.
+
+```python
+from buckwheat.agents.langchain import LangChainAgent
+
+agent = LangChainAgent(
+    name="helper",
+    instructions="Be brief.",
+    model=Model(litellm_id="openai/gpt-6.1-terra", litellm_params={"reasoning_effort": "none"}),
+    tools=[PythonTool(function=get_weather)],
+)
+```
+
+- `middleware` is a list of LangChain's agent middleware, passed to `create_agent`. Middleware that filters Tools or changes the system prompt works. It can't set `model_settings`, and `ToolRetryMiddleware` doesn't retry: a failed Tool goes to the model as an error result.
+- Not supported: structured output (`response_format`), a checkpointer, and human approval, which needs one. Middleware must not make model calls with a plain LangChain model, which bypass the counting. Middleware that brings its own tools, such as `TodoListMiddleware`, is not supported.
+- For a graph of your own shape, use a LangGraph Agent.
+
 ## Writing a LangGraph Agent
 
-The Agent's `entrypoint` is the function that builds the graph: `build_graph(llm)` or `build_graph(llm, tools)`. `llm` is a LangChain chat model that calls the Turn's Model, and `tools` is a list of LangChain tools for the Turn's Tools. The function returns a compiled graph whose state has a `messages` list. See [the example](../examples/quick_start/agent.py).
+Import `LangGraphAgent`, and the `LangChainModel` and `LangChainTool` that scripts use, from `buckwheat.agents.langgraph` (`buckwheat.agents.langchain` offers the same two). The Agent's `function` builds the graph: `build_graph(llm)` or `build_graph(llm, tools)`. `llm` is a LangChain chat model that calls the Turn's Model, and `tools` is a list of LangChain tools for the Turn's Tools. The function returns a compiled graph whose state has a `messages` list. See [the example](../examples/quick_start/graph.py), and [one with static and dynamic models and tools](../examples/static_and_dynamic/graph.py).
 
-- Name the parameter `tools` to receive the Tools.
-- Make model calls through `llm`: only those calls are counted in tokens and cost, and limited by `max_model_calls`.
-- Don't cache the graph, `llm` or `tools`: they belong to one Turn.
-- When called, `llm` accepts only `stop`, and it can bind only the Turn's Tools, so `with_structured_output` doesn't work. Other model settings belong in the Agent's `model_params`.
+- Name the parameter `tools` to receive the Tools of the Turn. They are `LangChainTool` objects: LangChain tools that run the library's Tools.
+- To use a Tool of the script's own, make it with `LangChainTool(PythonTool(function=...))`, at module level or in the function, and bind it where you want: `llm.bind_tools([my_tool, *tools])`. It is never offered unless you bind it.
+- Two bound tools can't have the same name.
+- A `LangChainTool` is async: call it with `ainvoke`, from an `async` node.
+- A `LangChainModel` sends only text: the text blocks of a message, and an image or another block that is not text is left out. Its replies carry `usage_metadata` and the `model_name`, so LangChain's usage tools can read them.
+- `bind_tools` takes only `LangChainTool` objects: another tool, such as one made with LangChain's `@tool`, or `with_structured_output` raises `AgentFailedError` at once, and any other argument when the model is called.
+- To force a tool call, pass `tool_choice` to `bind_tools`: `"any"` for one of the bound tools or a tool's name. Bind it only for the step that needs it: a model forced on every call of a tool loop never answers, until `max_model_calls` or the graph's step limit stops it. Not every Model supports it.
+- Make model calls through `llm` or a `LangChainModel`: only those calls are counted in tokens and cost, and limited by `max_model_calls`.
+- To use another Model in a node, make a `LangChainModel(Model(...))`, at module level or in the function. It calls its own Model, and the call belongs to the Turn that runs the graph, with its own model id in the Turn's record. Only `llm` calls the Turn's Model.
+- A graph that uses only `LangChainModel` models can be built once at module level: the function ignores `llm` and returns it.
+- A `LangChainModel` works only while a Turn runs the graph. A thread that your code starts itself doesn't see the Turn and the call fails: use `asyncio.to_thread` or `contextvars.copy_context().run` instead.
+- Return the model's reply as it is: a copy with another id still becomes part of the response, but its spend no longer matches it, which only affects the size of the context.
+- Don't cache the graph that uses `llm` or `tools`, or `llm` and `tools` themselves: they belong to one Turn.
+- When called, `llm` accepts only `stop` and `tool_choice`. Other model settings belong in the Agent's `model_params`.
 - Some providers refuse a request that ends with an AI message. If a node adds a reply and the model is called again, add your next instruction to that call as a `HumanMessage`.
 - When a Tool raises `ToolFailedError` (a failing `PythonTool` always raises it), the Turn goes on: the model gets the error message as the Tool's result. Any other error fails the Turn, unless the graph catches it.
 - The response is every AI and tool message the graph adds, and later Turns send all of it to the model. So add only what is said: a check, router or grader keeps its decision in the graph's state, not in `messages`. User and system messages that the graph adds are not part of the response.
@@ -143,7 +175,7 @@ logging.getLogger("LiteLLM").setLevel("WARNING")  # LiteLLM's DEBUG logs contain
 
 ## Known limits
 
-- Only LangGraph Agents are built in. Real calls have been tested only with OpenAI.
+- Only LangGraph and LangChain Agents are built in. Real calls have been tested only with OpenAI.
 - The built-in SessionStore loses all Sessions when the process stops.
 - The reply arrives only when the Turn ends; it isn't streamed.
 - Nothing limits a whole Turn's time, tokens or cost. To limit time, wrap `run_turn` in `asyncio.timeout`.

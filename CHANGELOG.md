@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- `LangChainAgent`, which runs LangChain's agent loop with optional LangChain middleware. Install `buckwheat[langchain]`. See [Using a LangChain Agent](docs/usage.md#using-a-langchain-agent).
+- `LangChainModel` and `LangChainTool`, for graphs that bring their own models and tools. See [Writing a LangGraph Agent](docs/usage.md#writing-a-langgraph-agent).
+- The public class `ToolDefinition`. `CompletionRequest.tools` now takes any of them, not only a `Tool`.
+- The example [static_and_dynamic](examples/static_and_dynamic/).
+
+### Changed
+
+- **Breaking:** `LangGraphAgent(function=...)` replaces `entrypoint`.
+- **Breaking:** `llm.bind_tools` takes only `LangChainTool` objects, such as those in `tools`, and refuses two with the same name.
+- **Breaking:** `llm` works only while a Turn runs the graph, so a thread that the graph's code starts itself can't call it.
+- **Breaking:** a Tool's name is at most 64 letters, digits, `_` and `-`.
+- **Breaking:** an Agent's `instructions` can't be empty.
+- **Breaking:** `PythonTool` refuses a generator function and a parameter named `self`.
+- An Agent accepts a Tool with a parameter named `config`, `run_manager` or `runtime`. Calls to one with `config` or `run_manager` fail.
+- `llm` accepts `tool_choice`, and its replies carry `usage_metadata` and the `model_name`.
+- The Messages a graph gets keep their ids.
+- System messages that a graph adds are joined to the instructions with a blank line, not a space.
+- The examples use newer OpenAI models.
+
+### Fixed
+
+- The error for a wrong `function` could show the values held by a `partial` or a callable object.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -63,7 +90,8 @@ The first version of Buckwheat, a multi-framework agent harness library. It curr
 - Logging through Python's `logging` module, in JSON or text format.
 - Built-in in-memory storage. Conversations are lost when the program stops.
 
-[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.2.0...dev
+[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.3.0...dev
+[0.3.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/unbiasederudite/buckwheat/releases/tag/v0.1.0

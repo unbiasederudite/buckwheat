@@ -15,12 +15,14 @@ from buckwheat.plugin import Plugin
 
 logger = logging.getLogger(__name__)
 
+NAME_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"  # The names that model providers accept.
+
 
 class Tool(Plugin):
     """A capability that a model can call."""
 
-    name: str = Field(min_length=1)
-    """The name a model calls the Tool by."""
+    name: str = Field(min_length=1, pattern=NAME_PATTERN)
+    """The name a model calls the Tool by: at most 64 letters, digits, `_` and `-`."""
 
     timeout: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
     """The most seconds one call may take; no limit if not set."""

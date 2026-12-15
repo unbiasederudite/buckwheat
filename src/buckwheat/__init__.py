@@ -22,6 +22,7 @@ from buckwheat.model import (
     Model,
     ModelCall,
     Spend,
+    ToolDefinition,
 )
 from buckwheat.plugin import Plugin
 from buckwheat.session import Session
@@ -55,6 +56,7 @@ __all__ = [
     "TextPart",
     "Tool",
     "ToolCallPart",
+    "ToolDefinition",
     "ToolFailedError",
     "ToolResultPart",
     "Turn",

@@ -127,6 +127,13 @@ def test_an_agent_needs_a_name() -> None:
         EchoAgent(instructions="x", name="", model=SMALL)
 
 
+def test_an_agent_needs_instructions() -> None:
+    with pytest.raises(
+        ValidationError, match=r"instructions\n\s+String should have at least 1 character"
+    ):
+        EchoAgent(instructions="", name="helper", model=SMALL)
+
+
 @pytest.mark.parametrize(
     ("response", "problem"),
     [

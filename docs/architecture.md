@@ -111,6 +111,7 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 | `harness.py` | Creating, getting and deleting Sessions |
 | `session/` | The Session and its request rules; running, saving and compacting a Turn |
 | `agents/`, `tools/`, `session_stores/`, `compactors/` | Plugin families: contract in `base.py`, built-ins beside it |
+| `agents/langchain_adapter/` | What the LangGraph and LangChain Agents share: the chat model and the tool given to a graph, and running it |
 | `plugin.py` | The Plugin base: settings checked when it is created |
 | `model/` | The Model, the CompletionRunner that calls a Model and records each call, the translation to and from LiteLLM, and the record of calls it keeps, with their tokens and cost (`Spend`) |
 | `message.py`, `turn.py`, `conversation.py` | Conversation |

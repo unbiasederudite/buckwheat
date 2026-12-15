@@ -4,6 +4,7 @@ import contextlib
 from collections.abc import Callable
 
 import pytest
+from examples.custom_plugins.session_store import DictSessionStore
 
 from buckwheat.conversation import Compaction, Conversation
 from buckwheat.exceptions import SessionBusyError, SessionNotFoundError
@@ -12,7 +13,11 @@ from buckwheat.session_stores.in_memory import InMemorySessionStore
 from fakes import make_turn
 
 
-@pytest.fixture(params=[InMemorySessionStore], ids=["InMemorySessionStore"])
+# The built-in store and the example one behave the same.
+@pytest.fixture(
+    params=[InMemorySessionStore, DictSessionStore],
+    ids=["InMemorySessionStore", "DictSessionStore"],
+)
 def store(request: pytest.FixtureRequest) -> SessionStore:
     factory: Callable[[], SessionStore] = request.param
     return factory()

@@ -1,6 +1,6 @@
 [project]
 name = "buckwheat"
-version = "0.2.0"
+version = "0.3.0"
 description = "A multi-framework agent harness library for Python."
 readme = "README.md"
 license = "MIT"
@@ -9,7 +9,7 @@ authors = [
     { name = "Mykhailo Stasiuk", email = "erudite1854@proton.me" }
 ]
 requires-python = ">=3.13"
-keywords = ["agent-harness", "harness", "ai-agents", "agents", "agentic-ai", "llm", "langgraph", "litellm", "python"]
+keywords = ["agent-harness", "harness", "ai-agents", "agents", "agentic-ai", "llm", "langgraph", "langchain", "litellm", "python"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -32,6 +32,10 @@ Issues = "https://github.com/unbiasederudite/buckwheat/issues"
 langgraph = [
     "langchain-core>=1.4.7",
     "langgraph>=1.2.19",
+]
+langchain = [
+    "buckwheat[langgraph]",
+    "langchain>=1.7.0",
 ]
 
 [build-system]
@@ -99,4 +103,6 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D101", "D102", "D103", "D105", "D107", "S101", "ARG"]
-"examples/quick_start/main.py" = ["T201"]  # The runnable example prints its result.
+# The runnable examples print their results.
+"examples/*/main.py" = ["T201"]
+"examples/show.py" = ["T201"]

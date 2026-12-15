@@ -9,24 +9,24 @@ Rules for changing the code. For the main parts and how they work together, see 
 - A message object is named after its role: `user_message`, `response_messages`. An error's text is `error_message`, and an exception object is `error`.
 - A value with a unit names it: `input_tokens`, `max_result_chars`, `usd`. `timeout` is in seconds, and `context_window` and `context_size` are in tokens.
 - A limit on a count starts with `max_`: `max_model_calls`, `max_result_chars`.
-- A value whose role matters says it: `requested_litellm_id` was asked for, `offered_tool_names` were made available, and `responded_model_id` is the model that responded. A `litellm_id` has the provider (`openai/gpt-4o`); a `model_id` does not (`gpt-4o`). In a record of calls, where nothing else is requested, plain `model_id` is enough.
+- A value whose role matters says it: `requested_litellm_id` was asked for, `offered_tool_names` were made available, and `responded_model_id` is the model that responded. A `litellm_id` has the provider (`openai/gpt-6-luna`); a `model_id` does not (`gpt-6-luna`). In a record of calls, where nothing else is requested, plain `model_id` is enough.
 - A boolean field starts with `is_`: `is_error`.
 - Only fields passed to LiteLLM start with `litellm_`. Model arguments set by an Agent or a Compactor are `model_params`.
 - When a method has a sync and an async version, the async one has an `a` in front: `run` and `arun` of the `CompletionRunner`.
-- A built-in plugin class is named for what it is, followed by its base class: `LangGraphAgent`, `PythonTool`, `SummarizeCompactor`, `InMemorySessionStore`.
+- A built-in plugin class is named for what it is, followed by its base class: `LangGraphAgent`, `LangChainAgent`, `PythonTool`, `SummarizeCompactor`, `InMemorySessionStore`.
 - An exception ends in `Error`, and one for a failed action is `<Thing>FailedError`: `ToolFailedError`.
 - In text, capitalize the names of the library's objects: a Session, a Turn, the Model.
 
 ## Code
 
-- The package's Pydantic models extend `StrictModel`. Don't change their lists or dicts: freezing doesn't protect them. `ModelChat` is the one exception: it extends LangChain's `BaseChatModel` and isn't frozen.
+- The package's Pydantic models extend `StrictModel`. Don't change their lists or dicts: freezing doesn't protect them. `LangChainModel` and `LangChainTool` also extend LangChain's `BaseChatModel` and `StructuredTool`, which set their own fields, so they are the exceptions that aren't frozen.
 - A fact lives on the object that owns it. Add a field only when something needs it.
 - A field that can be `None` defaults to `None` (except `Spend.cost_usd`, which defaults to `0.0`), and a list or dict that may be left out defaults to empty. A setting has no other default, so every other setting is required.
 - Number and boolean fields are strict, and decimal numbers reject infinity and NaN (`allow_inf_nan=False`). `tests/test_model_fields.py` checks this.
 - Mark every method that overrides another with `@override`.
 - When a base class's public method does shared work, such as applying limits, it calls a private abstract method that plugins implement: `Agent.run` calls `_run`, and `Tool.call` calls `_call`. Otherwise plugins implement the public method itself.
 - A built-in plugin follows the [plugin rules](plugins.md). Its module is named after what it is, such as `tools/python.py` for `PythonTool`.
-- An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin, such as `agents/langgraph.py` for LangGraph and LangChain. LiteLLM is imported only by `model/`, which alone knows its formats.
+- An agent framework's library is an optional extra in `pyproject.toml`, imported only by its Agent plugin and the modules next to it: `agents/langgraph.py` for LangGraph, `agents/langchain.py` for LangChain, and `agents/langchain_adapter/` for the LangChain parts that LangChain-based Agents share. LiteLLM is imported only by `model/`, which alone knows its formats.
 - `import buckwheat` loads neither LiteLLM nor any agent framework.
 - No module outside a plugin family's folder imports a built-in plugin.
 - The library reads no environment variables and changes no other library's settings.
@@ -76,7 +76,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Record a call's spend before reading the response's message, so that a bad response still counts.
 - The request built in `model/litellm_request.py` joins consecutive user messages, and consecutive assistant messages, because some providers reject them; tool results stay apart. The SessionStore keeps them separate.
 - `SummarizeCompactor` wraps the old conversation in tags and then asks for a summary; without this, a model may continue the conversation instead.
-- `ModelChat`, the chat model of a LangGraph Agent, ignores LangChain's global cache, so that every call reaches the Model and is counted.
+- `LangChainModel`, the chat model that LangChain-based Agents give their graph, finds the runner and instructions of the Turn in a context variable (`TurnCompletionContext`), not in LangChain's run config, which belongs to the graph's code. So one object can serve many Turns at once. It ignores LangChain's global cache, so that every call reaches the Model and is counted.
 
 ## Tests
 
@@ -87,7 +87,7 @@ Rules for changing the code. For the main parts and how they work together, see 
 - Use end-to-end tests with `ScriptedProvider` for loops, retries, timeouts and concurrency.
 - Tests pass alone, in any order and in parallel. Wait for events, not fixed times.
 - Live tests check behavior that is reliable, not exact wording.
-- Keep the examples working: tests run both folders in `examples/`.
+- Keep the examples working: tests run every folder in `examples/`.
 - When you add a test that guards against a bug, break the code once to see it fail.
 
 ## Documentation

@@ -2,8 +2,8 @@
 
 from datetime import datetime
 
-import examples.quick_start.agent
-import examples.quick_start.tool
+import examples.quick_start.graph
+import examples.quick_start.tools
 import pytest
 
 import sample_graphs
@@ -22,7 +22,7 @@ AGENT = LangGraphAgent(
     instructions="You are a terse assistant. Answer in one short sentence.",
     model=SMALL,
     model_params=PARAMS,
-    entrypoint=sample_graphs.build_single,
+    function=sample_graphs.build_single,
 )
 
 
@@ -38,7 +38,7 @@ async def test_a_real_turn_returns_a_response_message_and_counts_tokens(
 
     assert turn.response_messages[0].text.strip()
     [model_id] = by_model(turn)
-    assert model_id.startswith("gpt-4o-mini")
+    assert model_id.startswith("gpt-6-luna")
     assert turn.spend.input_tokens > 0
     assert turn.spend.output_tokens > 0
     assert turn.spend.cost_usd is not None
@@ -66,13 +66,13 @@ async def test_an_unknown_model_fails_the_turn_without_touching_the_conversation
 
 
 async def test_a_real_turn_calls_a_tool_and_answers_with_its_result() -> None:
-    current_time = PythonTool(function=examples.quick_start.tool.current_time)
+    current_time = PythonTool(function=examples.quick_start.tools.current_time)
     agent = LangGraphAgent(
         name="helper",
         instructions="Answer briefly. Always use the current_time tool for the time.",
         model=SMALL,
         model_params=PARAMS,
-        entrypoint=examples.quick_start.agent.build_graph,
+        function=examples.quick_start.graph.build_graph,
         tools=[current_time],
     )
     session = await make_session(agent)
