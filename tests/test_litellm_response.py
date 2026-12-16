@@ -182,3 +182,30 @@ def test_a_tool_call_without_a_name_or_id_or_a_text_that_is_not_text_fails(
 def test_a_response_without_text_or_tool_calls_fails() -> None:
     with pytest.raises(ModelFailedError, match="no text"):
         read_message_parts(litellm_response(""))
+
+
+@pytest.mark.parametrize(
+    ("details", "cache_read_tokens", "cache_write_tokens"),
+    [
+        (None, 0, 0),
+        (SimpleNamespace(cached_tokens=3, cache_write_tokens=2), 3, 2),
+        (SimpleNamespace(cached_tokens=None), 0, 0),
+        (SimpleNamespace(cached_tokens=-3, cache_write_tokens="2"), 0, 0),
+    ],
+)
+def test_the_cache_tokens_are_read_where_the_provider_gives_a_number(
+    details: object, cache_read_tokens: int, cache_write_tokens: int
+) -> None:
+    usage = SimpleNamespace(
+        prompt_tokens=9,
+        completion_tokens=1,
+        prompt_tokens_details=details,
+        completion_tokens_details=None,
+    )
+
+    spend = read_spend(litellm_response(usage=usage))
+
+    assert (spend.cache_read_tokens, spend.cache_write_tokens) == (
+        cache_read_tokens,
+        cache_write_tokens,
+    )

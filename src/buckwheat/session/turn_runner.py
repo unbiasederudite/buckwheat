@@ -5,16 +5,20 @@ import logging
 import time
 from uuid import uuid4
 
+from opentelemetry.util.types import AttributeValue
+
 from buckwheat.conversation import Conversation
 from buckwheat.exceptions import TurnFailedError
 from buckwheat.logs import bind_turn, get_log_fields, milliseconds_since
 from buckwheat.message import Message
 from buckwheat.model import CompletionRunner
+from buckwheat.model.spend_attributes import get_spend_attributes
 from buckwheat.session.compaction_request import CompactionRequest
 from buckwheat.session.compaction_runner import CompactionRunner
 from buckwheat.session.stored_session import StoredSession
 from buckwheat.session.turn_request import TurnRequest
 from buckwheat.session.turn_saver import TurnSaver
+from buckwheat.tracing import set_span_error, start_as_current_span
 from buckwheat.turn import Turn
 
 logger = logging.getLogger(__name__)
@@ -50,49 +54,61 @@ class TurnRunner:
         """
         turn_id = uuid4().hex
         with bind_turn(turn_id, request.agent.name):
-            started = time.monotonic()
-            conversation = await self._stored_session.get_conversation()
-            completion_runner = CompletionRunner()
-            response_messages: list[Message] = []
-            error: BaseException | None = None
-            status = "completed"
-            try:
-                response_messages = await self._respond(request, conversation, completion_runner)
-            except asyncio.CancelledError as caught:
-                error, status = caught, "cancelled"
-            except Exception as caught:
-                error, status = caught, "failed"
-            turn = Turn(
-                id=turn_id,
-                agent_name=request.agent.name,
-                user_message=request.user_message,
-                response_messages=response_messages,
-                model_calls=completion_runner.model_calls,
-            )
-            logger.log(
-                logging.WARNING if status == "failed" else logging.INFO,
-                "turn_finished",
-                extra={
-                    **get_log_fields(),
-                    "status": status,
-                    "requested_litellm_id": request.effective_model.litellm_id,
-                    "offered_tool_names": list(request.effective_tools),
-                    "duration_ms": milliseconds_since(started),
-                    "input_tokens": turn.spend.input_tokens,
-                    "output_tokens": turn.spend.output_tokens,
-                    "reasoning_tokens": turn.spend.reasoning_tokens,
-                    "cost_usd": turn.spend.cost_usd,
-                },
-                exc_info=None if status == "cancelled" else error,
-            )
-            if turn.model_calls or not turn.is_failed:
+            attributes: dict[str, AttributeValue] = {
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.agent.name": request.agent.name,
+                "buckwheat.turn.id": turn_id,
+                # Not gen_ai.request.model: one Turn can use several models.
+                "buckwheat.requested_litellm_id": request.effective_model.litellm_id,
+            }
+            if request.effective_tools:
+                attributes["buckwheat.offered_tool_names"] = list(request.effective_tools)
+            with start_as_current_span(f"invoke_agent {request.agent.name}", attributes) as span:
+                started = time.monotonic()
+                conversation = await self._stored_session.get_conversation()
+                completion_runner = CompletionRunner()
+                response_messages: list[Message] = []
+                error: BaseException | None = None
+                status = "completed"
                 try:
-                    await self._turn_saver.save(turn)
-                except Exception:
-                    # A Turn that went well and cannot be saved ends with the save's error. One
-                    # that failed or was cancelled ends with its own; the save's is in the log.
-                    if error is None:
-                        raise
+                    response_messages = await self._respond(
+                        request, conversation, completion_runner
+                    )
+                except asyncio.CancelledError as caught:
+                    error, status = caught, "cancelled"
+                except Exception as caught:
+                    error, status = caught, "failed"
+                turn = Turn(
+                    id=turn_id,
+                    agent_name=request.agent.name,
+                    user_message=request.user_message,
+                    response_messages=response_messages,
+                    model_calls=completion_runner.model_calls,
+                )
+                span.set_attributes(get_spend_attributes(turn.spend))
+                if error is not None:
+                    set_span_error(span, error)
+                logger.log(
+                    logging.WARNING if status == "failed" else logging.INFO,
+                    "turn_finished",
+                    extra={
+                        **get_log_fields(),
+                        "status": status,
+                        "requested_litellm_id": request.effective_model.litellm_id,
+                        "offered_tool_names": list(request.effective_tools),
+                        "duration_ms": milliseconds_since(started),
+                        **turn.spend.model_dump(),
+                    },
+                    exc_info=None if status == "cancelled" else error,
+                )
+                if turn.model_calls or not turn.is_failed:
+                    try:
+                        await self._turn_saver.save(turn)
+                    except Exception:
+                        # A Turn that went well and cannot be saved ends with the save's error. One
+                        # that failed or was cancelled ends with its own; the save's is in the log.
+                        if error is None:
+                            raise
         if isinstance(error, asyncio.CancelledError):
             raise error
         if error is not None:

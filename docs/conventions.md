@@ -70,6 +70,12 @@ Rules for changing the code. For the main parts and how they work together, see 
 - A failure is logged with `exc_info`, which includes the full traceback. Don't mask it: [logs are private](usage.md#safety).
 - Field names must not clash with `LogRecord` attributes.
 
+## Tracing
+
+- Make a span with `start_as_current_span` of `tracing.py`, and write an action's log while its span is current.
+- Spans hold what log fields may hold, and never an error's message. A new attribute needs a test.
+- Use OpenTelemetry's name where one exists (`gen_ai.*` from its GenAI conventions, `error.type`), else `buckwheat.*`.
+
 ## Behavior to keep
 
 - A request's own `model` and `messages` always win over model parameters of the same name.
@@ -97,4 +103,4 @@ Rules for changing the code. For the main parts and how they work together, see 
 - `make docs` builds the API reference from the docstrings; `docs.yml` publishes it when `main` is pushed.
 - `publish.yml` uploads a release to PyPI when its tag, such as `v0.1.1`, is pushed. Set the version in `pyproject.toml` and `CHANGELOG.md` first.
 - Add a decision record in `docs/adr/` only for a surprising, hard-to-reverse trade-off. Once a record is committed, don't rewrite it: write a new one that replaces it.
-- A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API and the log events; mark breaking changes with `**Breaking:**`.
+- A change that users can see updates the docs and `[Unreleased]` in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/2.0.0/)). Versions cover the public API, the log events and the spans; mark breaking changes with `**Breaking:**`.

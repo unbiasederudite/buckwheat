@@ -37,6 +37,8 @@ TURN_END_FIELDS = {
     "input_tokens",
     "output_tokens",
     "reasoning_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
     "cost_usd",
 }
 
@@ -58,9 +60,12 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
             "input_tokens",
             "output_tokens",
             "reasoning_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
             "cost_usd",
             "duration_ms",
             "finish_reason",
+            "tool_call_names",
         },
     ),
     "model_call_finished failed": ({"warning"}, {"status", "requested_litellm_id", "duration_ms"}),
@@ -122,10 +127,12 @@ NUMBERS = {
     "input_tokens",
     "output_tokens",
     "reasoning_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
     "turns_before",
     "turns_after",
 }
-LISTS = {"offered_tool_names"}
+LISTS = {"offered_tool_names", "tool_call_names"}
 TEXTS = {
     "session_id",
     "turn_id",

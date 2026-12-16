@@ -17,8 +17,9 @@ from pydantic.errors import PydanticInvalidForJsonSchema
 from pydantic_core import to_json
 
 from buckwheat.exceptions import ToolFailedError
+from buckwheat.model.tool_definition import TOOL_NAME_PATTERN
 from buckwheat.strict import StrictModel
-from buckwheat.tools.base import NAME_PATTERN, Tool
+from buckwheat.tools.base import Tool
 
 
 class PythonTool(Tool):
@@ -27,7 +28,7 @@ class PythonTool(Tool):
     function: Callable[..., Any]
     """The function the Tool runs."""
 
-    name: str = Field(default="", min_length=1, pattern=NAME_PATTERN, validate_default=True)
+    name: str = Field(default="", min_length=1, pattern=TOOL_NAME_PATTERN, validate_default=True)
     """The name a model calls the Tool by; the name of the function if not set."""
 
     @model_validator(mode="before")

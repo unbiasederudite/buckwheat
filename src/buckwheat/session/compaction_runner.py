@@ -9,6 +9,7 @@ from buckwheat.exceptions import CompactorFailedError
 from buckwheat.logs import get_log_fields, milliseconds_since
 from buckwheat.session.compaction_request import CompactionRequest
 from buckwheat.session.stored_session import StoredSession
+from buckwheat.tracing import start_as_current_span
 
 logger = logging.getLogger(__name__)
 
@@ -42,20 +43,8 @@ class CompactionRunner:
         started = time.monotonic()
         conversation = request.conversation
         try:
-            shortened = await self._shorten(request)
-            if shortened is None:
+            if not self._is_due(request):
                 return conversation
-            await self._stored_session.set_conversation(shortened)
-        except asyncio.CancelledError:
-            logger.info(
-                "compaction_finished",
-                extra={
-                    **get_log_fields(),
-                    "status": "cancelled",
-                    "duration_ms": milliseconds_since(started),
-                },
-            )
-            raise
         except Exception as error:
             logger.warning(
                 "compaction_finished",
@@ -67,25 +56,57 @@ class CompactionRunner:
                 exc_info=error,
             )
             raise
-        logger.info(
-            "compaction_finished",
-            extra={
-                **get_log_fields(),
-                "status": "completed",
-                "turns_before": len(conversation.turns),
-                "turns_after": len(shortened.turns),
-                "duration_ms": milliseconds_since(started),
-            },
-        )
+        with start_as_current_span("compaction", {}) as span:
+            try:
+                shortened = await self._shorten(request)
+                await self._stored_session.set_conversation(shortened)
+            except asyncio.CancelledError:
+                logger.info(
+                    "compaction_finished",
+                    extra={
+                        **get_log_fields(),
+                        "status": "cancelled",
+                        "duration_ms": milliseconds_since(started),
+                    },
+                )
+                raise
+            except Exception as error:
+                logger.warning(
+                    "compaction_finished",
+                    extra={
+                        **get_log_fields(),
+                        "status": "failed",
+                        "duration_ms": milliseconds_since(started),
+                    },
+                    exc_info=error,
+                )
+                raise
+            span.set_attribute("buckwheat.compaction.turns_before", len(conversation.turns))
+            span.set_attribute("buckwheat.compaction.turns_after", len(shortened.turns))
+            logger.info(
+                "compaction_finished",
+                extra={
+                    **get_log_fields(),
+                    "status": "completed",
+                    "turns_before": len(conversation.turns),
+                    "turns_after": len(shortened.turns),
+                    "duration_ms": milliseconds_since(started),
+                },
+            )
         return shortened
 
-    async def _shorten(self, request: CompactionRequest) -> Conversation | None:
+    def _is_due(self, request: CompactionRequest) -> bool:
         try:
-            if not request.compactor.should_compact(
+            return request.compactor.should_compact(
                 request.conversation,
                 context_window=request.turn_model.get_context_window(),
-            ):
-                return None
+            )
+        except Exception as error:
+            msg = "Cannot compact conversation"
+            raise CompactorFailedError(msg) from error
+
+    async def _shorten(self, request: CompactionRequest) -> Conversation:
+        try:
             return await request.compactor.compact(
                 request.conversation,
                 completion_runner=request.completion_runner,

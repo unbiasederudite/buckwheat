@@ -1,6 +1,6 @@
 """The LangChain tool that runs a Tool of the package."""
 
-from typing import Any
+from typing import Any, override
 
 from langchain_core.tools import StructuredTool, ToolException
 from pydantic import ConfigDict
@@ -8,6 +8,7 @@ from pydantic import ConfigDict
 from buckwheat.exceptions import ToolFailedError
 from buckwheat.strict import StrictModel
 from buckwheat.tools.base import Tool
+from buckwheat.tracing import bind_tool_call_id
 
 
 class LangChainTool(StructuredTool, StrictModel):
@@ -42,3 +43,17 @@ class LangChainTool(StructuredTool, StrictModel):
             handle_tool_error=True,
             **kwargs,
         )
+
+    @override
+    async def arun(self, *args: Any, **kwargs: Any) -> Any:
+        """Run the tool with the id of the tool call bound.
+
+        Args:
+            *args: LangChain's arguments of a run.
+            **kwargs: LangChain's other arguments; `tool_call_id` is the id of the tool call.
+
+        Returns:
+            The result of the run.
+        """
+        with bind_tool_call_id(kwargs.get("tool_call_id")):
+            return await super().arun(*args, **kwargs)

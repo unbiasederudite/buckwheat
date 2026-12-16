@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- OpenTelemetry tracing, with the new dependency `opentelemetry-api`. See [Tracing](docs/usage.md#tracing).
+- `cache_read_tokens` and `cache_write_tokens` in `Spend`.
+- `tool_call_names` in the `model_call_finished` log event.
+
+### Changed
+
+- **Breaking:** a `SessionStore` with a column per `Spend` field needs the two new ones.
+- If you use LiteLLM's `otel` callback, set `USE_OTEL_LITELLM_REQUEST_SPAN=true`.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

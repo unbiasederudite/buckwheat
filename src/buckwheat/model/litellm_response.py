@@ -60,10 +60,13 @@ def read_spend(response: Any) -> Spend:
         ModelFailedError: If the response cannot be read.
     """
     output_tokens, reasoning_tokens = _split_completion_tokens(response.usage)
+    cache_read_tokens, cache_write_tokens = _read_cache_tokens(response.usage)
     return Spend(
         input_tokens=response.usage.prompt_tokens,
         output_tokens=output_tokens,
         reasoning_tokens=reasoning_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
         cost_usd=_read_cost_usd(response),
     )
 
@@ -117,16 +120,27 @@ def read_message_parts(response: Any) -> list[MessagePart]:
 
 def _split_completion_tokens(usage: Any) -> tuple[int, int]:
     completion_tokens_details = usage.completion_tokens_details
-    reasoning_tokens = (
+    reasoning_tokens = _to_token_count(
         None if completion_tokens_details is None else completion_tokens_details.reasoning_tokens
     )
-    if not isinstance(reasoning_tokens, int) or reasoning_tokens < 0:
-        reasoning_tokens = 0
     completion_tokens = usage.completion_tokens
     # More reasoning than completion tokens means the provider counts them apart already.
     if reasoning_tokens > completion_tokens:
         return completion_tokens, reasoning_tokens
     return completion_tokens - reasoning_tokens, reasoning_tokens
+
+
+def _read_cache_tokens(usage: Any) -> tuple[int, int]:
+    prompt_tokens_details = usage.prompt_tokens_details
+    if prompt_tokens_details is None:
+        return 0, 0
+    # LiteLLM deletes cache_write_tokens from the object when the provider gives no number.
+    cache_write_tokens = getattr(prompt_tokens_details, "cache_write_tokens", None)
+    return _to_token_count(prompt_tokens_details.cached_tokens), _to_token_count(cache_write_tokens)
+
+
+def _to_token_count(tokens: Any) -> int:
+    return tokens if isinstance(tokens, int) and tokens > 0 else 0
 
 
 def _read_cost_usd(response: Any) -> float | None:
