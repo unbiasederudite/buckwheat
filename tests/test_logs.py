@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import buckwheat
+from buckwheat import Spend
 from buckwheat.logs import (
     bind_session,
     bind_turn,
@@ -124,6 +125,7 @@ def test_no_event_field_of_ours_clashes_with_an_attribute_of_a_log_record() -> N
         if isinstance(key, ast.Constant)
     }
 
+    fields |= set(Spend.model_fields)  # spread into an event, so not literal keys
     assert len(fields) > 10  # the scan really found the events
     assert fields & reserved == set()
 

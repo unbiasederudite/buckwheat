@@ -11,7 +11,15 @@ import pytest
 from buckwheat.exceptions import ModelFailedError
 from buckwheat.message import Message, TextPart
 from buckwheat.model import CompletionRequest, CompletionRunner, Model
-from fakes import cause_name, fake_litellm, litellm_response, only, run_completion, within
+from fakes import (
+    cause_name,
+    fake_litellm,
+    litellm_response,
+    litellm_tool_call,
+    only,
+    run_completion,
+    within,
+)
 
 pytestmark = pytest.mark.usefixtures("record_debug_logs")
 
@@ -197,3 +205,17 @@ async def test_a_cancelled_model_call_is_logged_as_cancelled_without_an_error(
     assert (found.status, found.exc_info) == ("cancelled", None)  # type: ignore[attr-defined]
     assert found.requested_litellm_id == "openai/gpt-4o"  # type: ignore[attr-defined]
     assert isinstance(found.duration_ms, int)  # type: ignore[attr-defined]
+
+
+async def test_a_call_logs_the_tools_the_model_asked_for_but_no_made_up_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, method: str
+) -> None:
+    calls = [
+        litellm_tool_call("call-1", "My number is 12", "{}"),
+        litellm_tool_call("call-2", "made_up", "{}"),
+    ]
+    fake_litellm(monkeypatch, litellm_response(None, tool_calls=calls))
+
+    await call(method)
+
+    assert only(caplog).tool_call_names == ["<invalid>", "made_up"]  # type: ignore[attr-defined]

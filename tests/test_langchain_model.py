@@ -2,12 +2,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.caches import InMemoryCache
 from langchain_core.globals import set_llm_cache
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from pydantic import ValidationError
 
@@ -136,9 +137,33 @@ async def test_the_reply_carries_the_tokens_and_the_model_that_answered() -> Non
         "input_tokens": spend.input_tokens,
         "output_tokens": spend.output_tokens + spend.reasoning_tokens,
         "total_tokens": spend.input_tokens + spend.output_tokens + spend.reasoning_tokens,
+        "input_token_details": {"cache_read": 0, "cache_creation": 0},
         "output_token_details": {"reasoning": spend.reasoning_tokens},
     }
     assert reply.response_metadata == {"model_name": "gpt-4o"}
+
+
+async def test_the_reply_carries_the_cache_tokens_as_langchain_names_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    usage = SimpleNamespace(
+        prompt_tokens=20,
+        completion_tokens=3,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=8, cache_write_tokens=4),
+        completion_tokens_details=None,
+    )
+    fake_litellm(monkeypatch, litellm_response("ok", usage=usage))
+
+    with in_turn(CompletionRunner()):
+        reply = await LangChainModel(Model(litellm_id="openai/gpt-4o")).ainvoke("hi")
+
+    assert isinstance(reply, AIMessage)
+    assert reply.usage_metadata is not None
+    assert reply.usage_metadata["input_tokens"] == 20  # the cache tokens are part of it
+    assert reply.usage_metadata.get("input_token_details") == {
+        "cache_read": 8,
+        "cache_creation": 4,
+    }
 
 
 @pytest.mark.parametrize("cache", [True, InMemoryCache()])

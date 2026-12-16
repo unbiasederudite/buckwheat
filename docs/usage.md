@@ -59,8 +59,9 @@ A result that isn't a string is sent to the model as JSON. Its name is the funct
 
 ## Tokens and cost
 
-- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that responded, without the provider, such as `gpt-6-luna`.
+- A `Turn`'s `spend` has `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_tokens`, `cache_write_tokens` and `cost_usd`. Its `model_calls` show the same per call, with the model that responded, without the provider, such as `gpt-6-luna`.
 - `output_tokens` is what the model wrote, without `reasoning_tokens`, what it used to think first. Providers bill both, so add them to compare with a bill.
+- `cache_read_tokens` and `cache_write_tokens` are the input tokens read from and written to the provider's prompt cache. They are part of `input_tokens`, so don't add them.
 - `await session.get_spend()` adds up all the Session's Turns, including failed and compacted ones.
 - `cost_usd` is LiteLLM's estimate in US dollars, or `None` if any of the calls couldn't be priced.
 
@@ -153,20 +154,53 @@ logging.getLogger("LiteLLM").setLevel("WARNING")  # LiteLLM's DEBUG logs contain
 |---|---|---|
 | `session_created` | A Session was created | `session_id` |
 | `session_deleted` | A Session was deleted | `session_id` |
-| `turn_finished` | A Turn ran and ended, stored or not | `status`, `duration_ms`, `requested_litellm_id`, `offered_tool_names`, `input_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` |
+| `turn_finished` | A Turn ran and ended, stored or not | `status`, `duration_ms`, `requested_litellm_id`, `offered_tool_names`, `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd` |
 | `turn_save_finished` | A Turn was stored | `status`, `duration_ms` |
 | `compaction_finished` | A compaction ended | `status`, `duration_ms`, and when it completed, `turns_before`, `turns_after` |
-| `model_call_finished` | A model call ended | `status`, `duration_ms`, `requested_litellm_id`, and when a response came, `responded_model_id`, `finish_reason`, `input_tokens`, `output_tokens`, `reasoning_tokens`, `cost_usd` |
+| `model_call_finished` | A model call ended | `status`, `duration_ms`, `requested_litellm_id`, and when a response came, `responded_model_id`, `finish_reason`, `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, and when it completed, `tool_call_names` |
 | `tool_call_finished` | A tool call ended | `status`, `duration_ms`, `tool_name` |
 
 - Each `_finished` event has a `status`: `completed`, `failed` or `cancelled`. `duration_ms` is in whole milliseconds, and `cost_usd` is `None` if a call couldn't be priced.
 - Events during a Turn also have `session_id`, `turn_id` and `agent_name`.
+- `tool_call_names` are the Tools the model asked to call; a name that no Tool could have is `<invalid>`, in logs and spans.
 
 | Status | Level |
 |---|---|
 | `completed` | `INFO` for Sessions, Turns and compactions; `DEBUG` for model calls, tool calls and stored Turns |
 | `failed` | `WARNING`, with the traceback |
 | `cancelled` | `INFO` for Turns, compactions and stored Turns; `DEBUG` for model and tool calls; no traceback, because a cancel is not a failure |
+
+## Tracing
+
+The library makes [OpenTelemetry](https://opentelemetry.io/docs/languages/python/) spans. They go nowhere until your application sets up the OpenTelemetry SDK (`opentelemetry-sdk`), with the exporter you want:
+
+```python
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+trace.set_tracer_provider(provider)
+```
+
+| Span | Covers | Its `buckwheat.` attributes |
+|---|---|---|
+| `invoke_agent <agent>` | A whole Turn | `turn.id`, `requested_litellm_id`, `offered_tool_names`, `cost_usd` |
+| `compaction` | A compaction, with its model calls if it makes any | `compaction.turns_before`, `compaction.turns_after` |
+| `chat <model>` | A model call | `offered_tool_names`, `tool_call_names`, `cost_usd` |
+| `execute_tool <tool>` | A tool call | none |
+
+- A Turn's and a model call's spans also have the tokens, as `gen_ai.usage.*`. Unlike `Spend.output_tokens`, `gen_ai.usage.output_tokens` includes the reasoning tokens. Only a model call's span has the cache tokens.
+- Names follow OpenTelemetry's [GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai), which are still in development. The library's own attributes start with `buckwheat.`, and the Session's id is `gen_ai.conversation.id`. A model call's span has the provider, `gen_ai.provider.name`, named as LiteLLM knows it. The spans' instrumentation scope is `buckwheat`.
+- `requested_litellm_id` is the Model the Turn asked for.
+- A tool call's span has the model's id of the call, `gen_ai.tool.call.id`, when a LangGraph or LangChain Agent runs the Tool, but not when a custom Agent does.
+- A Turn's `offered_tool_names` are the Tools it was given. A model call's also has the Tools that a graph binds itself. The log events are the same, but a span leaves the field out when there are none.
+- Of a Model's LiteLLM params, a model call's span has only the numbers LiteLLM reads as sampling params (such as `temperature`, `top_p`, `seed` and the token limit), `n`, `reasoning_effort` and the type of `response_format`, never keys, addresses or stop sequences.
+- Spans hold ids, names and numbers, never chat text or tool data. A failed or cancelled one names the error only by its class, in `error.type`: the library's errors, such as `ModelFailedError`, LiteLLM's on a model call, `CancelledError`, or any other that passes through. For a Turn it is the class of what failed inside it, such as `AgentFailedError`, not `TurnFailedError`. The traceback is in the logs.
+- To put trace ids on the logs, install `opentelemetry-instrumentation-logging` and call `LoggingInstrumentor().instrument(inject_trace_context=True, enable_log_auto_instrumentation=False)`: each record gets `otelTraceID` and `otelSpanID`. Without the second argument it also exports your logs through OpenTelemetry.
+- If you use LiteLLM's `otel` callback, set `USE_OTEL_LITELLM_REQUEST_SPAN=true`. Without it, LiteLLM writes on the current span, the library's: a failed call puts the prompt and the error there, and other calls can lose LiteLLM's record. With it, LiteLLM makes its own span for each model call, which holds prompts and replies.
+- OpenTelemetry's LangChain instrumentation repeats the Agent and tool call spans.
 
 ## Safety
 

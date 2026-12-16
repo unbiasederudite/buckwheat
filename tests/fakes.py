@@ -42,7 +42,7 @@ SUMMARY_INSTRUCTIONS = (
     "If the text starts with an earlier summary, keep everything in it. "
     "Leave out small talk and repeated acknowledgements. Write plain text."
 )
-COMPACTOR_SETTINGS = {
+COMPACTOR_SETTINGS: dict[str, Any] = {
     "instructions": SUMMARY_INSTRUCTIONS,
     "threshold": 0.8,
     "keep_recent_turns": 1,

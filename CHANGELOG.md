@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- OpenTelemetry tracing, with the new dependency `opentelemetry-api`. See [Tracing](docs/usage.md#tracing).
+- `cache_read_tokens` and `cache_write_tokens` in `Spend`.
+- `tool_call_names` in the `model_call_finished` log event.
+
+### Changed
+
+- **Breaking:** a `SessionStore` with a column per `Spend` field needs the two new ones.
+- If you use LiteLLM's `otel` callback, set `USE_OTEL_LITELLM_REQUEST_SPAN=true`.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
@@ -90,7 +103,8 @@ The first version of Buckwheat, a multi-framework agent harness library. It curr
 - Logging through Python's `logging` module, in JSON or text format.
 - Built-in in-memory storage. Conversations are lost when the program stops.
 
-[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.3.0...dev
+[Unreleased]: https://github.com/unbiasederudite/buckwheat/compare/v0.4.0...dev
+[0.4.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/unbiasederudite/buckwheat/compare/v0.1.0...v0.1.1

@@ -115,7 +115,7 @@ For what happens when a Turn fails, see [Errors](usage.md#errors).
 | `plugin.py` | The Plugin base: settings checked when it is created |
 | `model/` | The Model, the CompletionRunner that calls a Model and records each call, the translation to and from LiteLLM, and the record of calls it keeps, with their tokens and cost (`Spend`) |
 | `message.py`, `turn.py`, `conversation.py` | Conversation |
-| `exceptions.py`, `logs.py` | Errors and logging |
+| `exceptions.py`, `logs.py`, `tracing.py` | Errors, logging and tracing |
 | `strict.py` | Base for the library's Pydantic models |
 
 Rules for changing the code are in the [conventions](conventions.md).

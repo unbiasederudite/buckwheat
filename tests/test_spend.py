@@ -49,3 +49,12 @@ def test_no_amount_can_be_negative(field: str) -> None:
 def test_a_cost_is_a_finite_amount(amount: float) -> None:
     with pytest.raises(ValidationError, match="cost_usd"):
         Spend(cost_usd=amount)
+
+
+def test_spends_add_their_cache_tokens() -> None:
+    first = Spend(input_tokens=9, cache_read_tokens=3, cache_write_tokens=2)
+    second = Spend(input_tokens=5, cache_read_tokens=4, cache_write_tokens=1)
+
+    total = first + second
+
+    assert (total.cache_read_tokens, total.cache_write_tokens) == (7, 3)

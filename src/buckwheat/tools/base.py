@@ -11,17 +11,17 @@ from pydantic import Field
 
 from buckwheat.exceptions import ToolFailedError
 from buckwheat.logs import get_log_fields, milliseconds_since
+from buckwheat.model.tool_definition import TOOL_NAME_PATTERN
 from buckwheat.plugin import Plugin
+from buckwheat.tracing import bind_tool_call_id, get_tool_call_id, start_as_current_span
 
 logger = logging.getLogger(__name__)
-
-NAME_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"  # The names that model providers accept.
 
 
 class Tool(Plugin):
     """A capability that a model can call."""
 
-    name: str = Field(min_length=1, pattern=NAME_PATTERN)
+    name: str = Field(min_length=1, pattern=TOOL_NAME_PATTERN)
     """The name a model calls the Tool by: at most 64 letters, digits, `_` and `-`."""
 
     timeout: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
@@ -54,51 +54,65 @@ class Tool(Plugin):
             ToolFailedError: If the call fails or times out.
             Exception: Other errors of the Tool pass through unchanged.
         """
-        started = time.monotonic()
-        timeout = asyncio.timeout(self.timeout)
-        try:
+        attributes = {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": self.name,
+            "gen_ai.tool.type": "function",
+        }
+        if (tool_call_id := get_tool_call_id()) is not None:
+            attributes["gen_ai.tool.call.id"] = tool_call_id
+        if (agent_name := get_log_fields().get("agent_name")) is not None:
+            attributes["gen_ai.agent.name"] = agent_name
+        # The id is this call's: a Tool that calls another one doesn't pass it on.
+        with (
+            start_as_current_span(f"execute_tool {self.name}", attributes),
+            bind_tool_call_id(None),
+        ):
+            started = time.monotonic()
+            timeout = asyncio.timeout(self.timeout)
             try:
-                async with timeout:
-                    result = await self._call(arguments)
-            except TimeoutError as error:
-                if not timeout.expired():
-                    raise  # The Tool's own timeout error, not this timeout.
-                msg = f"Cannot run tool: timed out after {self.timeout} seconds ('timeout')"
-                raise ToolFailedError(msg) from error
-        except asyncio.CancelledError:
+                try:
+                    async with timeout:
+                        result = await self._call(arguments)
+                except TimeoutError as error:
+                    if not timeout.expired():
+                        raise  # The Tool's own timeout error, not this timeout.
+                    msg = f"Cannot run tool: timed out after {self.timeout} seconds ('timeout')"
+                    raise ToolFailedError(msg) from error
+            except asyncio.CancelledError:
+                logger.debug(
+                    "tool_call_finished",
+                    extra={
+                        **get_log_fields(),
+                        "status": "cancelled",
+                        "tool_name": self.name,
+                        "duration_ms": milliseconds_since(started),
+                    },
+                )
+                raise
+            except Exception as error:
+                logger.warning(
+                    "tool_call_finished",
+                    extra={
+                        **get_log_fields(),
+                        "status": "failed",
+                        "tool_name": self.name,
+                        "duration_ms": milliseconds_since(started),
+                    },
+                    exc_info=error,
+                )
+                raise
             logger.debug(
                 "tool_call_finished",
                 extra={
                     **get_log_fields(),
-                    "status": "cancelled",
+                    "status": "completed",
                     "tool_name": self.name,
                     "duration_ms": milliseconds_since(started),
                 },
             )
-            raise
-        except Exception as error:
-            logger.warning(
-                "tool_call_finished",
-                extra={
-                    **get_log_fields(),
-                    "status": "failed",
-                    "tool_name": self.name,
-                    "duration_ms": milliseconds_since(started),
-                },
-                exc_info=error,
-            )
-            raise
-        logger.debug(
-            "tool_call_finished",
-            extra={
-                **get_log_fields(),
-                "status": "completed",
-                "tool_name": self.name,
-                "duration_ms": milliseconds_since(started),
-            },
-        )
-        limit = self.max_result_chars
-        return result if limit is None else cap_text(result, limit)
+            limit = self.max_result_chars
+            return result if limit is None else cap_text(result, limit)
 
     @abstractmethod
     async def _call(self, arguments: Mapping[str, Any]) -> str:

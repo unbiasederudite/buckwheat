@@ -101,6 +101,10 @@ def _to_usage_metadata(spend: Spend) -> UsageMetadata:
         input_tokens=spend.input_tokens,
         output_tokens=output_tokens,
         total_tokens=spend.input_tokens + output_tokens,
+        input_token_details={
+            "cache_read": spend.cache_read_tokens,
+            "cache_creation": spend.cache_write_tokens,
+        },
         output_token_details={"reasoning": spend.reasoning_tokens},
     )
 
